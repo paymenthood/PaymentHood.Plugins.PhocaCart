@@ -16,18 +16,19 @@ use Joomla\CMS\Log\Log;
 use Joomla\CMS\Uri\Uri;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Extension\Paymenthood;
 
-use function base64_encode;
 use function dirname;
 use function is_array;
 use function json_decode;
-use function parse_url;
-use function rtrim;
-use function str_ends_with;
-use function strtolower;
+use function substr;
+use function trim;
 
 class ProvidersField extends FormField
 {
     protected $type = 'Providers';
+
+    private const SHARED_STYLESHEET_PATH = 'plugins/pcp/paymenthood/media/css/setupbutton.css';
+
+    private const SHARED_SCRIPT_PATH = 'plugins/pcp/paymenthood/media/js/setupbutton.js';
 
     private const STYLESHEET_PATH = 'plugins/pcp/paymenthood/media/css/providers.css';
 
@@ -42,16 +43,7 @@ class ProvidersField extends FormField
             true
         );
 
-        $params = [
-            'license_id'     => (string) $this->form->getValue('license_id', 'params', ''),
-            'sandbox'        => (string) $this->form->getValue('sandbox', 'params', '1'),
-            'sandbox_token'  => (string) $this->form->getValue('sandbox_token', 'params', ''),
-            'live_token'     => (string) $this->form->getValue('live_token', 'params', ''),
-        ];
-
-        $providers = $params['license_id'] !== ''
-            ? $this->fetchProviders($params, (int) $params['sandbox'] === 1)
-            : [];
+        $providers = $this->fetchAllProviders();
 
         $this->loadAssets();
 
@@ -59,7 +51,7 @@ class ProvidersField extends FormField
             . $this->renderLayout(
                 [
                     'providers' => $providers,
-                    'emptyText' => Text::_('PLG_PCP_PAYMENTHOOD_SUPPORTED_GATEWAYS_LABEL'),
+                    'emptyText' => Text::_('PLG_PCP_PAYMENTHOOD_SUPPORTED_GATEWAYS_EMPTY'),
                 ]
             )
             . '</div>';
@@ -73,7 +65,10 @@ class ProvidersField extends FormField
             return;
         }
 
-        Factory::getApplication()->getDocument()->addStyleSheet(Uri::root() . self::STYLESHEET_PATH);
+        $document = Factory::getApplication()->getDocument();
+        $document->addStyleSheet(Uri::root() . self::SHARED_STYLESHEET_PATH);
+        $document->addStyleSheet(Uri::root() . self::STYLESHEET_PATH);
+        $document->addScript(Uri::root() . self::SHARED_SCRIPT_PATH);
         $loaded = true;
     }
 
@@ -89,83 +84,100 @@ class ProvidersField extends FormField
         return dirname(__DIR__, 2);
     }
 
-    private function fetchProviders(array $params, bool $isSandbox): array
+    private function fetchAllProviders(): array
     {
-        $token = $isSandbox
-            ? (string) ($params['sandbox_token'] ?? '')
-            : (string) ($params['live_token'] ?? '');
-
-        if ($token === '') {
-            return [];
-        }
-
         $apiUrl = rtrim(Paymenthood::PAYMENT_APP_API_URL, '/') . '/api/apps/providers';
 
         try {
             $http = HttpFactory::getHttp();
             $response = $http->get(
                 $apiUrl,
-                [
-                    'Accept' => 'text/plain',
-                    'Authorization' => 'Bearer ' . $token,
-                ],
+                ['Accept' => 'application/json'],
                 15
             );
         } catch (\RuntimeException $e) {
-            $this->log('ProvidersField: API unreachable - ' . $e->getMessage(), Log::WARNING);
+            $this->log('ProvidersField: providers API unreachable - ' . $e->getMessage(), Log::WARNING);
             return [];
         }
 
         if ($response->code !== 200) {
-            $this->log('ProvidersField: HTTP ' . $response->code, Log::WARNING);
+            $this->log(
+                'ProvidersField: providers HTTP ' . $response->code
+                . ' | url=' . $apiUrl
+                . ' | body=' . substr(trim((string) $response->body), 0, 500),
+                Log::WARNING
+            );
             return [];
         }
 
         $data = json_decode((string) $response->body, true);
 
         if (!is_array($data)) {
+            $this->log('ProvidersField: invalid providers JSON', Log::WARNING);
             return [];
         }
 
-        foreach ($data as &$provider) {
+        $providers = [];
+
+        foreach ($data as $provider) {
             if (!is_array($provider)) {
                 continue;
             }
 
-            $provider['iconUri1'] = $this->normalizeIconUrl((string) ($provider['iconUri1'] ?? ''));
-            $provider['iconUri2'] = $this->normalizeIconUrl((string) ($provider['iconUri2'] ?? ''));
-        }
-        unset($provider);
+            $key = (string) ($provider['provider'] ?? '');
 
-        return $data;
+            if ($key !== '') {
+                $providers[$key] = $provider;
+            }
+        }
+
+        return $this->inlineSvgProviderIcons(array_values($providers));
     }
 
-    private function normalizeIconUrl(string $url): string
+    private function inlineSvgProviderIcons(array $providers): array
     {
-        if ($url === '') {
-            return '';
+        foreach ($providers as &$provider) {
+            if (!is_array($provider)) {
+                continue;
+            }
+
+            foreach (['iconUri1', 'iconUri2'] as $iconKey) {
+                $provider[$iconKey] = $this->inlineSvgIcon((string) ($provider[$iconKey] ?? ''));
+            }
         }
 
-        $path = strtolower((string) parse_url($url, PHP_URL_PATH));
+        unset($provider);
 
-        if (!str_ends_with($path, '.svg')) {
-            return $url;
+        return $providers;
+    }
+
+    private function inlineSvgIcon(string $iconUri): string
+    {
+        static $cache = [];
+
+        if ($iconUri === '' || stripos($iconUri, '.svg') === false) {
+            return $iconUri;
+        }
+
+        if (isset($cache[$iconUri])) {
+            return $cache[$iconUri];
         }
 
         try {
-            $http = HttpFactory::getHttp();
-            $response = $http->get($url, ['Accept' => 'image/svg+xml,text/plain,*/*'], 15);
+            $response = HttpFactory::getHttp()->get($iconUri, ['Accept' => 'image/svg+xml,*/*'], 10);
         } catch (\RuntimeException $e) {
-            $this->log('ProvidersField: icon fetch failed - ' . $url . ' - ' . $e->getMessage(), Log::WARNING);
-            return $url;
+            $this->log('ProvidersField: icon unreachable - ' . $iconUri . ' - ' . $e->getMessage(), Log::WARNING);
+            return $cache[$iconUri] = $iconUri;
         }
 
-        if ($response->code !== 200 || $response->body === '') {
-            $this->log('ProvidersField: icon fetch HTTP ' . $response->code . ' - ' . $url, Log::WARNING);
-            return $url;
+        $svg = trim((string) $response->body);
+
+        if ($response->code !== 200 || stripos($svg, '<svg') !== 0) {
+            $this->log('ProvidersField: invalid SVG icon response - ' . $iconUri . ' - HTTP ' . $response->code, Log::WARNING);
+            return $cache[$iconUri] = $iconUri;
         }
 
-        return 'data:image/svg+xml;base64,' . base64_encode((string) $response->body);
+        return $cache[$iconUri] = 'data:image/svg+xml;base64,' . base64_encode($svg);
     }
 
     private function log(string $message, int $priority = Log::INFO): void

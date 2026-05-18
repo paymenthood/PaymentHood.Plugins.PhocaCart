@@ -26,14 +26,6 @@
             <fieldset name="basic" label="PLG_PCP_PAYMENTHOOD_FIELDSET_BASIC"
                 addfieldprefix="Joomla\Plugin\PhocacartPayment\Paymenthood\Field">
 
-                <!-- OAuth connect button — rendered by SetupbuttonField -->
-                <field
-                    name="setup_button"
-                    type="Setupbutton"
-                    label=""
-                    description=""
-                />
-
                 <!-- Credentials stored programmatically via OAuth callback -->
                 <field name="license_id"     type="hidden" default="" />
                 <field name="sandbox_app_id" type="hidden" default="" />
@@ -53,6 +45,14 @@
                     <option value="1">JYES</option>
                     <option value="0">JNO</option>
                 </field>
+
+                <!-- OAuth connect button — rendered by SetupbuttonField -->
+                <field
+                    name="setup_button"
+                    type="Setupbutton"
+                    label="PLG_PCP_PAYMENTHOOD_GATEWAYS_LABEL"
+                    description=""
+                />
 
                 <field
                     name="providers_overview"
@@ -101,7 +101,7 @@
                 <field
                     name="log_viewer"
                     type="Logviewer"
-                    label=""
+                    label="PLG_PCP_PAYMENTHOOD_LOG_LABEL"
                     description=""
                 />
 

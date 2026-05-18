@@ -55,9 +55,13 @@ class SetupbuttonField extends FormField
         $activationError   = '';
 
         if ($licenseId !== '' && $authorizationCode !== '' && $extensionId > 0) {
-            [$isError, $message] = $this->processActivation($extensionId, $licenseId, $authorizationCode);
-            if ($isError) {
-                $activationError = $message;
+            if (!$this->isAlreadyActivated($extensionId, $licenseId)) {
+                [$isError, $message] = $this->processActivation($extensionId, $licenseId, $authorizationCode);
+                if ($isError) {
+                    $activationError = $message;
+                }
+            } else {
+                $this->log('processActivation skipped — licenseId=' . $licenseId . ' already activated for extensionId=' . $extensionId);
             }
         }
 
@@ -71,11 +75,18 @@ class SetupbuttonField extends FormField
 
         $params    = json_decode($db->loadResult() ?? '{}', true) ?: [];
         $params    = $this->sanitizeStoredParams($extensionId, $params);
-        $isSandbox = (int) ($params['sandbox'] ?? 1);
 
-        $isConnected = $isSandbox
-            ? (!empty($params['sandbox_app_id']) && !empty($params['sandbox_token']))
-            : (!empty($params['live_app_id'])    && !empty($params['live_token']));
+        $sandboxAppId = (string) ($params['sandbox_app_id'] ?? '');
+        $sandboxToken = (string) ($params['sandbox_token'] ?? '');
+        $liveAppId    = (string) ($params['live_app_id'] ?? '');
+        $liveToken    = (string) ($params['live_token'] ?? '');
+
+        $sandboxConnected = $sandboxAppId !== '' && $sandboxToken !== '';
+        $liveConnected    = $liveAppId !== '' && $liveToken !== '';
+        $isConnected      = $sandboxConnected || $liveConnected;
+
+        $sandboxSetupCompleted = $sandboxConnected ? $this->isAppSetupCompleted($sandboxAppId, $sandboxToken) : false;
+        $liveSetupCompleted    = $liveConnected ? $this->isAppSetupCompleted($liveAppId, $liveToken) : false;
 
         $returnUrl = Uri::base()
             . 'index.php?option=com_plugins&view=plugin&layout=edit&extension_id=' . $extensionId;
@@ -94,24 +105,63 @@ class SetupbuttonField extends FormField
             [
                 'activationError' => $activationError,
                 'isConnected'     => $isConnected,
-                'isSandbox'       => $isSandbox,
                 'setupUrl'        => $setupUrl,
                 'logoLight'       => $logoLight,
                 'logoDark'        => $logoDark,
+                'apps'            => [
+                    [
+                        'mode'             => 'sandbox',
+                        'isConnected'      => $sandboxConnected,
+                        'isSetupCompleted' => $sandboxSetupCompleted,
+                        'url'              => $sandboxAppId !== '' ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($sandboxAppId) . ($sandboxSetupCompleted ? '/gateways' : '') : '',
+                    ],
+                    [
+                        'mode'             => 'live',
+                        'isConnected'      => $liveConnected,
+                        'isSetupCompleted' => $liveSetupCompleted,
+                        'url'              => $liveAppId !== '' ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($liveAppId) . ($liveSetupCompleted ? '/gateways' : '') : '',
+                    ],
+                ],
                 'text'            => [
                     'connect'       => Text::_('PLG_PCP_PAYMENTHOOD_CONNECT'),
+                    'manage'        => Text::_('PLG_PCP_PAYMENTHOOD_GATEWAYS_MANAGE'),
+                    'setup'         => Text::_('PLG_PCP_PAYMENTHOOD_GATEWAYS_SETUP'),
                     'connected'     => Text::_('PLG_PCP_PAYMENTHOOD_STATUS_CONNECTED'),
+                    'notConnected'  => Text::_('PLG_PCP_PAYMENTHOOD_GATEWAYS_NOT_CONNECTED'),
+                    'setupRequired' => Text::_('PLG_PCP_PAYMENTHOOD_SETUP_REQUIRED_TITLE'),
                     'sandbox'       => Text::_('PLG_PCP_PAYMENTHOOD_MODE_SANDBOX'),
                     'live'          => Text::_('PLG_PCP_PAYMENTHOOD_MODE_LIVE'),
-                    'setupRequired' => Text::_('PLG_PCP_PAYMENTHOOD_SETUP_REQUIRED_TITLE'),
                 ],
             ]
         );
     }
 
-    public function getLabel(): string
+    private function isAppSetupCompleted(string $appId, string $token): bool
     {
-        return '';
+        $apiUrl = rtrim(Paymenthood::PAYMENT_APP_API_URL, '/') . '/api/apps/' . urlencode($appId);
+
+        try {
+            $http = HttpFactory::getHttp();
+            $response = $http->get(
+                $apiUrl,
+                [
+                    'Accept' => 'text/plain',
+                    'Authorization' => 'Bearer ' . $token,
+                ],
+                15
+            );
+        } catch (\RuntimeException $e) {
+            $this->log('SetupbuttonField: app API unreachable - appId=' . $appId . ' - ' . $e->getMessage(), Log::WARNING);
+            return false;
+        }
+
+        if ($response->code !== 200) {
+            return false;
+        }
+
+        $data = json_decode((string) $response->body, true);
+
+        return is_array($data) && !empty($data['isConnectFirstGateway']);
     }
 
     private function loadAssets(): void
@@ -154,6 +204,32 @@ class SetupbuttonField extends FormField
         }
 
         Log::add($message, $priority, 'plg_pcp_paymenthood');
+    }
+
+    /**
+     * Returns true if this licenseId already has app credentials saved in the
+     * database, meaning the OAuth activation API does not need to be called again.
+     */
+    private function isAlreadyActivated(int $extensionId, string $licenseId): bool
+    {
+        $db    = Factory::getDbo();
+        $query = $db->getQuery(true)
+            ->select($db->quoteName('params'))
+            ->from($db->quoteName('#__extensions'))
+            ->where($db->quoteName('extension_id') . ' = ' . (int) $extensionId);
+        $db->setQuery($query);
+
+        $stored = json_decode($db->loadResult() ?? '{}', true);
+
+        if (!is_array($stored)) {
+            return false;
+        }
+
+        if ((string) ($stored['license_id'] ?? '') !== $licenseId) {
+            return false;
+        }
+
+        return !empty($stored['sandbox_app_id']) || !empty($stored['live_app_id']);
     }
 
     /**

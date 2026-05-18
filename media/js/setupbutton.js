@@ -22,6 +22,13 @@ document.addEventListener('DOMContentLoaded', function () {
             var fallbackSrc = useDark ? (lightSrc || '') : (darkSrc || '');
 
             if (preferredSrc) {
+                image.style.display = '';
+                var item = image.closest('.ph-provider-item');
+
+                if (item) {
+                    item.style.display = '';
+                }
+
                 image.dataset.fallbackSrc = fallbackSrc;
 
                 if (image.getAttribute('src') !== preferredSrc) {
@@ -31,6 +38,47 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     };
 
+    var initCardRows = function () {
+        var label = document.querySelector('input[name="jform[params][sandbox]"]');
+        var labelRow = label ? label.closest('.control-group') : null;
+        var labelColumn = labelRow ? labelRow.querySelector('.control-label') : null;
+
+        if (labelColumn) {
+            document.documentElement.style.setProperty('--ph-paymenthood-label-offset', labelColumn.offsetWidth + 'px');
+        }
+
+        document.querySelectorAll('.ph-card-connected, .ph-card-disconnected, .ph-providers-card, .ph-log-card').forEach(function (card) {
+            var row = card.closest('.control-group');
+
+            if (row) {
+                row.classList.add('ph-paymenthood-control-group');
+
+                if (!row.querySelector('.control-label label') && !card.classList.contains('ph-providers-card') && !card.classList.contains('ph-log-card') && (card.classList.contains('ph-card-connected') || card.classList.contains('ph-card-disconnected'))) {
+                    row.classList.add('ph-paymenthood-setup-control-group');
+                }
+            }
+        });
+
+        [
+            'sandbox',
+            'setup_button',
+            'providers_overview',
+            'order_status_success',
+            'order_status_pending',
+            'order_status_failed',
+            'order_status_cancelled',
+            'log_viewer'
+        ].forEach(function (fieldName) {
+            var field = document.querySelector('[name="jform[params][' + fieldName + ']"]');
+            var row = field ? field.closest('.control-group') : null;
+
+            if (row) {
+                row.classList.add('ph-paymenthood-control-group');
+            }
+        });
+    };
+
+    initCardRows();
     initProviderImages();
 
     if (!licenseInput) {
@@ -38,18 +86,6 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     var connectedRows = [];
-
-    if (sandboxInput) {
-        var sandboxRow = sandboxInput.closest('.control-group, .control-wrapper, .mb-3, .field-spacer, .form-group');
-
-        if (!sandboxRow) {
-            sandboxRow = sandboxInput.closest('fieldset, .controls, .control-field');
-        }
-
-        if (sandboxRow) {
-            connectedRows.push(sandboxRow);
-        }
-    }
 
     document.querySelectorAll('.ph-connected-only').forEach(function (element) {
         var row = element.closest('.control-group, .control-wrapper, .mb-3, .field-spacer, .form-group');

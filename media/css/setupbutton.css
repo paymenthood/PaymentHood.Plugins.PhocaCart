@@ -4,7 +4,7 @@
 }
 
 .ph-logo {
-    height: 26px;
+    height: 40px;
 }
 
 .ph-logo-dark {
@@ -20,9 +20,31 @@
     border-bottom: 1px solid #e3e8ee;
 }
 
+.ph-paymenthood-control-group {
+    width: 100%;
+    max-width: 980px;
+}
+
+.ph-paymenthood-setup-control-group {
+    padding-left: var(--ph-paymenthood-label-offset, 220px);
+    box-sizing: border-box;
+}
+
+.ph-paymenthood-control-group .controls,
+.ph-paymenthood-control-group .control-field {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 720px;
+}
+
+.ph-paymenthood-control-group .card {
+    width: 100%;
+    max-width: 720px;
+}
+
 .ph-card-connected {
-    border-color: #c9defa;
-    box-shadow: 0 8px 24px rgba(37, 99, 235, 0.08);
+    border: 1px solid #000;
+    box-shadow: none;
 }
 
 .ph-card-connected-header {
@@ -32,6 +54,14 @@
 
 .ph-card-connected-title {
     color: #1d4ed8;
+}
+
+.ph-log-path {
+    margin: 0;
+    font-family: monospace;
+    font-size: 11px;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .ph-card-disconnected-title {
@@ -48,6 +78,12 @@
 
 .ph-provider-dark {
     display: none;
+}
+
+@media (max-width: 767px) {
+    .ph-paymenthood-setup-control-group {
+        padding-left: 0;
+    }
 }
 
 @media (prefers-color-scheme: dark) {
