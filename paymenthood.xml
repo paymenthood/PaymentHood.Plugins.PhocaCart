@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<extension type="plugin" group="pcp" method="upgrade">
+    <name>plg_pcp_paymenthood</name>
+    <author>Your Name</author>
+    <creationDate>2026-05-18</creationDate>
+    <version>1.0.0</version>
+    <description>PLG_PCP_PAYMENTHOOD_XML_DESCRIPTION</description>
+    <namespace path="src">Joomla\Plugin\PhocacartPayment\Paymenthood</namespace>
+
+    <files>
+        <filename plugin="paymenthood">paymenthood.php</filename>
+        <folder>src</folder>
+        <folder>services</folder>
+        <folder>images</folder>
+        <folder>layouts</folder>
+        <folder>media</folder>
+    </files>
+
+    <languages>
+        <language tag="en-GB">language/en-GB/plg_pcp_paymenthood.ini</language>
+        <language tag="en-GB">language/en-GB/plg_pcp_paymenthood.sys.ini</language>
+    </languages>
+
+    <config>
+        <fields name="params">
+            <fieldset name="basic" label="PLG_PCP_PAYMENTHOOD_FIELDSET_BASIC"
+                addfieldprefix="Joomla\Plugin\PhocacartPayment\Paymenthood\Field">
+
+                <!-- OAuth connect button — rendered by SetupbuttonField -->
+                <field
+                    name="setup_button"
+                    type="Setupbutton"
+                    label=""
+                    description=""
+                />
+
+                <!-- Credentials stored programmatically via OAuth callback -->
+                <field name="license_id"     type="hidden" default="" />
+                <field name="sandbox_app_id" type="hidden" default="" />
+                <field name="sandbox_token"  type="hidden" default="" />
+                <field name="live_app_id"    type="hidden" default="" />
+                <field name="live_token"     type="hidden" default="" />
+
+                <field
+                    name="sandbox"
+                    type="radio"
+                    label="PLG_PCP_PAYMENTHOOD_SANDBOX_LABEL"
+                    description="PLG_PCP_PAYMENTHOOD_SANDBOX_DESC"
+                    default="1"
+                    class="btn-group btn-group-yesno"
+                    layout="joomla.form.field.radio.switcher"
+                >
+                    <option value="1">JYES</option>
+                    <option value="0">JNO</option>
+                </field>
+
+                <field
+                    name="providers_overview"
+                    type="Providers"
+                    label="PLG_PCP_PAYMENTHOOD_SUPPORTED_GATEWAYS_LABEL"
+                    description=""
+                />
+
+                <field
+                    name="order_status_success"
+                    type="number"
+                    label="PLG_PCP_PAYMENTHOOD_STATUS_SUCCESS_LABEL"
+                    description="PLG_PCP_PAYMENTHOOD_STATUS_SUCCESS_DESC"
+                    default="2"
+                    min="1"
+                />
+
+                <field
+                    name="order_status_pending"
+                    type="number"
+                    label="PLG_PCP_PAYMENTHOOD_STATUS_PENDING_LABEL"
+                    description="PLG_PCP_PAYMENTHOOD_STATUS_PENDING_DESC"
+                    default="1"
+                    min="1"
+                />
+
+                <field
+                    name="order_status_failed"
+                    type="number"
+                    label="PLG_PCP_PAYMENTHOOD_STATUS_FAILED_LABEL"
+                    description="PLG_PCP_PAYMENTHOOD_STATUS_FAILED_DESC"
+                    default="3"
+                    min="1"
+                />
+
+                <field
+                    name="order_status_cancelled"
+                    type="number"
+                    label="PLG_PCP_PAYMENTHOOD_STATUS_CANCELLED_LABEL"
+                    description="PLG_PCP_PAYMENTHOOD_STATUS_CANCELLED_DESC"
+                    default="4"
+                    min="1"
+                />
+
+                <!-- Inline log viewer -->
+                <field
+                    name="log_viewer"
+                    type="Logviewer"
+                    label=""
+                    description=""
+                />
+
+            </fieldset>
+        </fields>
+    </config>
+</extension>
