@@ -17,11 +17,13 @@ use Joomla\CMS\Log\Log;
 use Joomla\CMS\Uri\Uri;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Extension\Paymenthood;
 
+use function bin2hex;
 use function dirname;
 use function is_array;
 use function array_key_exists;
 use function json_decode;
 use function json_encode;
+use function random_bytes;
 use function rtrim;
 use function strlen;
 use function substr;
@@ -61,7 +63,7 @@ class SetupbuttonField extends FormField
                     $activationError = $message;
                 }
             } else {
-                $this->log('processActivation skipped — licenseId=' . $licenseId . ' already activated for extensionId=' . $extensionId);
+                $this->log('Activation: skipped — license already activated.');
             }
         }
 
@@ -85,8 +87,11 @@ class SetupbuttonField extends FormField
         $liveConnected    = $liveAppId !== '' && $liveToken !== '';
         $isConnected      = $sandboxConnected || $liveConnected;
 
-        $sandboxSetupCompleted = $sandboxConnected ? $this->isAppSetupCompleted($sandboxAppId, $sandboxToken) : false;
-        $liveSetupCompleted    = $liveConnected ? $this->isAppSetupCompleted($liveAppId, $liveToken) : false;
+        $this->log(sprintf('SetupbuttonField::getInput() called. extensionId=%d sandboxConnected=%s liveConnected=%s',
+            $extensionId,
+            $sandboxConnected ? 'true' : 'false',
+            $liveConnected ? 'true' : 'false'
+        ));
 
         $returnUrl = Uri::base()
             . 'index.php?option=com_plugins&view=plugin&layout=edit&extension_id=' . $extensionId;
@@ -101,25 +106,42 @@ class SetupbuttonField extends FormField
 
         $this->loadAssets();
 
+        // Detect localhost / private-network to warn about webhook unreachability
+        $siteUrl     = Uri::root();
+        $serverHost  = (string) ($_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME'] ?? '');
+        $isLocalhost = $this->isLocalhostUrl($siteUrl)
+            || ($serverHost !== '' && $this->isLocalhostUrl('http://' . $serverHost . '/'));
+
+        // License expiration: only check the live app
+        $isLicenseExpired = false;
+        $renewUrl         = '';
+        if ($liveConnected) {
+            $isLicenseExpired = !$this->isAppActive($liveAppId, $liveToken);
+            $renewUrl         = rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($liveAppId);
+        }
+
         return $this->renderLayout(
             [
-                'activationError' => $activationError,
-                'isConnected'     => $isConnected,
-                'setupUrl'        => $setupUrl,
-                'logoLight'       => $logoLight,
-                'logoDark'        => $logoDark,
-                'apps'            => [
+                'activationError'  => $activationError,
+                'isConnected'      => $isConnected,
+                'isLocalhost'      => $isLocalhost,
+                'isLicenseExpired' => $isLicenseExpired,
+                'renewUrl'         => $renewUrl,
+                'setupUrl'         => $setupUrl,
+                'logoLight'        => $logoLight,
+                'logoDark'         => $logoDark,
+                'apps'             => [
                     [
                         'mode'             => 'sandbox',
                         'isConnected'      => $sandboxConnected,
-                        'isSetupCompleted' => $sandboxSetupCompleted,
-                        'url'              => $sandboxAppId !== '' ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($sandboxAppId) . ($sandboxSetupCompleted ? '/gateways' : '') : '',
+                        'isSetupCompleted' => $sandboxConnected && $this->isAppSetupCompleted($sandboxAppId, $sandboxToken),
+                        'url'              => $sandboxAppId !== '' ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($sandboxAppId) . '/gateways' : '',
                     ],
                     [
                         'mode'             => 'live',
                         'isConnected'      => $liveConnected,
-                        'isSetupCompleted' => $liveSetupCompleted,
-                        'url'              => $liveAppId !== '' ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($liveAppId) . ($liveSetupCompleted ? '/gateways' : '') : '',
+                        'isSetupCompleted' => $liveConnected && $this->isAppSetupCompleted($liveAppId, $liveToken),
+                        'url'              => $liveAppId !== '' ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($liveAppId) . '/gateways' : '',
                     ],
                 ],
                 'text'            => [
@@ -138,6 +160,31 @@ class SetupbuttonField extends FormField
 
     private function isAppSetupCompleted(string $appId, string $token): bool
     {
+        return $this->getAppStatus($appId, $token)['isSetupCompleted'];
+    }
+
+    /**
+     * Returns the app's active status from GET /api/apps/{appId}.
+     */
+    private function isAppActive(string $appId, string $token): bool
+    {
+        return $this->getAppStatus($appId, $token)['isActive'];
+    }
+
+    /**
+     * Fetches and caches the app status from GET /api/apps/{appId}.
+     * Returns ['isSetupCompleted' => bool, 'isActive' => bool].
+     */
+    private function getAppStatus(string $appId, string $token): array
+    {
+        static $cache = [];
+
+        if (array_key_exists($appId, $cache)) {
+            return $cache[$appId];
+        }
+
+        $default = ['isSetupCompleted' => false, 'isActive' => true];
+
         $apiUrl = rtrim(Paymenthood::PAYMENT_APP_API_URL, '/') . '/api/apps/' . urlencode($appId);
 
         try {
@@ -145,23 +192,36 @@ class SetupbuttonField extends FormField
             $response = $http->get(
                 $apiUrl,
                 [
-                    'Accept' => 'text/plain',
+                    'Accept'        => 'application/json',
                     'Authorization' => 'Bearer ' . $token,
                 ],
-                15
+                3
             );
         } catch (\RuntimeException $e) {
-            $this->log('SetupbuttonField: app API unreachable - appId=' . $appId . ' - ' . $e->getMessage(), Log::WARNING);
-            return false;
+            $this->log('SetupbuttonField: app API unreachable — ' . $e->getMessage(), Log::WARNING);
+            return $cache[$appId] = $default;
         }
 
         if ($response->code !== 200) {
-            return false;
+            return $cache[$appId] = $default;
         }
 
         $data = json_decode((string) $response->body, true);
 
-        return is_array($data) && !empty($data['isConnectFirstGateway']);
+        if (!is_array($data)) {
+            return $cache[$appId] = $default;
+        }
+
+        $this->log(sprintf('getAppStatus: appId=%s isConnectFirstGateway=%s isActive=%s',
+            $appId,
+            isset($data['isConnectFirstGateway']) ? ($data['isConnectFirstGateway'] ? 'true' : 'false') : '(not set)',
+            isset($data['isActive']) ? ($data['isActive'] ? 'true' : 'false') : '(not set)'
+        ));
+
+        return $cache[$appId] = [
+            'isSetupCompleted' => !empty($data['isConnectFirstGateway']),
+            'isActive'         => !isset($data['isActive']) || !empty($data['isActive']),
+        ];
     }
 
     private function loadAssets(): void
@@ -183,6 +243,28 @@ class SetupbuttonField extends FormField
         $layout = new FileLayout('field.setupbutton', $this->getPluginRootPath() . '/layouts');
 
         return $layout->render($displayData);
+    }
+
+    /**
+     * Returns true when the given URL resolves to loopback or a private-network address.
+     */
+    private function isLocalhostUrl(string $url): bool
+    {
+        $host = strtolower(rtrim((string) parse_url($url, PHP_URL_HOST), '.'));
+
+        if ($host === 'localhost' || $host === '127.0.0.1' || $host === '::1') {
+            return true;
+        }
+
+        if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $long = ip2long($host);
+            return ($long & 0xFF000000) === 0x0A000000   // 10.0.0.0/8
+                || ($long & 0xFFF00000) === 0xAC100000   // 172.16.0.0/12
+                || ($long & 0xFFFF0000) === 0xC0A80000   // 192.168.0.0/16
+                || ($long & 0xFF000000) === 0x7F000000;  // 127.0.0.0/8
+        }
+
+        return false;
     }
 
     private function getPluginRootPath(): string
@@ -243,15 +325,7 @@ class SetupbuttonField extends FormField
         $apiUrl = rtrim(Paymenthood::PAYMENT_APP_API_URL, '/')
                 . '/api/licenses/' . urlencode($licenseId);
 
-        $tokenPreview = strlen($authorizationCode) > 20
-            ? substr($authorizationCode, 0, 10) . '...' . substr($authorizationCode, -10)
-            : $authorizationCode;
-        $this->log('processActivation called. extensionId=' . $extensionId
-            . ' licenseId=' . $licenseId
-            . ' authorizationCode=' . (empty($authorizationCode)
-                ? '(empty)'
-                : '(length=' . strlen($authorizationCode) . ' token=' . $tokenPreview . ')'));
-        $this->log('Calling API: ' . $apiUrl);
+        $this->log('Activation: fetching license credentials from API.');
 
         try {
             $http     = HttpFactory::getHttp();
@@ -268,21 +342,21 @@ class SetupbuttonField extends FormField
             return [true, 'Paymenthood API unreachable: ' . $e->getMessage()];
         }
 
-        $this->log('API response HTTP ' . $response->code . ': ' . substr((string) $response->body, 0, 500));
+        $this->log('Activation: license API HTTP=' . $response->code);
 
         if ($response->code !== 200) {
-            $this->log('API call failed. HTTP=' . $response->code, Log::ERROR);
-            return [true, 'Paymenthood API returned HTTP ' . $response->code . ': ' . $response->body];
+            $this->log('Activation: license API failed. HTTP=' . $response->code, Log::ERROR);
+            return [true, 'Paymenthood API returned HTTP ' . $response->code];
         }
 
         $licenses = json_decode((string) $response->body, true);
 
         if (!is_array($licenses) || empty($licenses)) {
-            $this->log('API returned unexpected response: ' . substr((string) $response->body, 0, 200), Log::ERROR);
-            return [true, 'Paymenthood API returned unexpected response: ' . $response->body];
+            $this->log('Activation: license API returned unexpected response. HTTP=' . $response->code, Log::ERROR);
+            return [true, 'Paymenthood API returned unexpected response.'];
         }
 
-        $this->log('API returned ' . count($licenses) . ' license(s).');
+        $this->log('Activation: license API returned ' . count($licenses) . ' license(s).');
 
         $sandboxAppId      = '';
         $sandboxToken      = '';
@@ -342,6 +416,15 @@ class SetupbuttonField extends FormField
 
         $params['sandbox'] = $selectedIsSandbox ? '1' : '0';
 
+        // Generate a webhook secret for each environment — never overwrite an existing
+        // one to avoid invalidating a webhook Paymenthood is already calling successfully.
+        if ($sandboxAppId !== '' && empty($params['sandbox_webhook_secret'])) {
+            $params['sandbox_webhook_secret'] = bin2hex(random_bytes(32));
+        }
+        if ($liveAppId !== '' && empty($params['live_webhook_secret'])) {
+            $params['live_webhook_secret'] = bin2hex(random_bytes(32));
+        }
+
         $db->setQuery(
             $db->getQuery(true)
                ->update($db->quoteName('#__extensions'))
@@ -350,12 +433,50 @@ class SetupbuttonField extends FormField
         );
         $db->execute();
 
-        $this->log('Credentials saved. licenseId=' . $licenseId
-            . ' selectedMode=' . ($selectedIsSandbox ? 'sandbox' : 'live')
-            . ' Live appId=' . ($liveAppId ?: '(none)')
-            . ' Sandbox appId=' . ($sandboxAppId ?: '(none)'));
+        $this->log('Credentials saved. selectedMode=' . ($selectedIsSandbox ? 'sandbox' : 'live'));
+
+        // Register the webhook auth token in Paymenthood so it includes
+        // `Authorization: Bearer {secret}` when calling the Joomla webhook URL.
+        if ($sandboxAppId !== '' && $sandboxToken !== '' && !empty($params['sandbox_webhook_secret'])) {
+            $this->registerWebhookAuth($sandboxAppId, $sandboxToken, $params['sandbox_webhook_secret']);
+        }
+        if ($liveAppId !== '' && $liveToken !== '' && !empty($params['live_webhook_secret'])) {
+            $this->registerWebhookAuth($liveAppId, $liveToken, $params['live_webhook_secret']);
+        }
 
         return [false, ''];
+    }
+
+    /**
+     * PATCH /api/apps/{appId} — tells Paymenthood which Authorization header
+     * to send when it calls the Joomla webhook URL.
+     * Paymenthood will then include: Authorization: Bearer {webhookSecret}
+     */
+    private function registerWebhookAuth(string $appId, string $token, string $webhookSecret): void
+    {
+        $apiUrl = rtrim(Paymenthood::PAYMENT_APP_API_URL, '/') . '/api/apps/' . urlencode($appId);
+
+        $payload = json_encode([
+            'webhookAuthorizationHeaderScheme'    => ['value' => 'Bearer'],
+            'webhookAuthorizationHeaderParameter' => ['value' => $webhookSecret],
+        ], JSON_UNESCAPED_SLASHES);
+
+        try {
+            $http     = HttpFactory::getHttp();
+            $response = $http->patch(
+                $apiUrl,
+                $payload,
+                [
+                    'accept'        => 'text/plain',
+                    'Content-Type'  => 'application/json',
+                    'Authorization' => 'Bearer ' . $token,
+                ],
+                15
+            );
+            $this->log('registerWebhookAuth: HTTP=' . $response->code . ($response->code === 200 ? ' OK' : ''));
+        } catch (\RuntimeException $e) {
+            $this->log('registerWebhookAuth: failed — ' . $e->getMessage(), Log::WARNING);
+        }
     }
 
     private function sanitizeStoredParams(int $extensionId, array $params): array

@@ -107,6 +107,7 @@
 
 .ph-gateway-card__action {
     align-self: flex-start;
+    margin-top: auto;
     font-weight: 600;
 }
 
@@ -131,7 +132,7 @@
 
 .ph-providers-grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));
     gap: 0.85rem 1rem;
     max-height: calc((42px + 0.6rem) * 4 + 0.85rem * 3);
     overflow-y: auto;
@@ -200,6 +201,12 @@
 }
 
 @media (max-width: 767px) {
+    .ph-providers-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 480px) {
     .ph-providers-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }

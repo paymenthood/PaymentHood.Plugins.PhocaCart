@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<extension type="plugin" group="pcp" method="upgrade">
+<extension type="plugin" group="pcp" method="upgrade" scriptfile="script.php">
     <name>plg_pcp_paymenthood</name>
     <author>Your Name</author>
     <creationDate>2026-05-18</creationDate>
@@ -9,6 +9,7 @@
 
     <files>
         <filename plugin="paymenthood">paymenthood.php</filename>
+        <filename>script.php</filename>
         <folder>src</folder>
         <folder>services</folder>
         <folder>images</folder>

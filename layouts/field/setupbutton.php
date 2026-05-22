@@ -9,6 +9,7 @@ defined('_JEXEC') or die;
 
 $activationError = (string) ($displayData['activationError'] ?? '');
 $isConnected     = !empty($displayData['isConnected']);
+$isLocalhost     = !empty($displayData['isLocalhost']);
 $setupUrl        = (string) ($displayData['setupUrl'] ?? '');
 $logoLight       = (string) ($displayData['logoLight'] ?? '');
 $logoDark        = (string) ($displayData['logoDark'] ?? '');
@@ -35,6 +36,24 @@ $logoDarkEscaped  = htmlspecialchars($logoDark, ENT_QUOTES, 'UTF-8');
 </div>
 <?php endif; ?>
 
+<?php if ($isLocalhost && $isConnected) : ?>
+<div class="alert alert-warning d-flex align-items-start gap-3 mb-3" style="max-width:720px;border:1.5px solid #f59e0b;background:#fffbeb;border-radius:10px" role="alert">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;width:20px;height:20px;color:#b45309;margin-top:2px"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+    <div>
+        <strong style="color:#92400e">Webhook delivery unavailable</strong>
+        <p class="mb-1" style="font-size:13px;color:#78350f;margin-top:4px">
+            Your Joomla site is running on <strong>localhost</strong>. Paymenthood webhook notifications cannot reach a local/private network address. Payment status updates will not be received.
+        </p>
+        <p class="mb-0" style="font-size:13px;color:#78350f">
+            To receive webhooks, deploy your site to a public URL or use a tunnel such as Cloudflare Tunnel or ngrok.
+        </p>
+        <a href="https://github.com/paymenthood/paymenthood-docs/blob/main/CLOUDFLARE-TUNNEL-INSTRUCTIONS.md" target="_blank" rel="noopener noreferrer" style="font-size:13px;font-weight:600;color:#b45309;text-decoration:underline;margin-top:6px;display:inline-block">
+            Learn how to set up a Cloudflare Tunnel &rarr;
+        </a>
+    </div>
+</div>
+<?php endif; ?>
+
 <?php if (!$isConnected) : ?>
 <div class="card mb-3 ph-card-disconnected" style="max-width:720px; border:1px solid #000; box-shadow:none">
     <div class="card-header ph-card-disconnected-header d-flex align-items-center gap-3 fw-semibold">
@@ -51,6 +70,26 @@ $logoDarkEscaped  = htmlspecialchars($logoDark, ENT_QUOTES, 'UTF-8');
     </div>
 </div>
 <?php else : ?>
+<?php
+$isLicenseExpired = !empty($displayData['isLicenseExpired']);
+$renewUrl         = htmlspecialchars((string) ($displayData['renewUrl'] ?? ''), ENT_QUOTES, 'UTF-8');
+?>
+<?php if ($isLicenseExpired && $renewUrl !== '') : ?>
+<div class="alert alert-danger ph-license-expired d-flex align-items-start gap-3 mb-3" style="max-width:720px;border:1.5px solid #fca5a5;background:#fef2f2;border-radius:10px" role="alert">
+    <style>.ph-license-expired.alert::before{display:none!important;content:none!important}</style>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;width:20px;height:20px;color:#dc2626;margin-top:2px"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+    <div>
+        <strong style="color:#991b1b">PaymentHood License Expired</strong>
+        <p class="mb-2" style="font-size:13px;color:#7f1d1d;margin-top:4px;line-height:1.5">
+            Your PaymentHood app is inactive. Renew the license to restore checkout and admin actions.
+        </p>
+        <a href="<?= $renewUrl; ?>" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-danger" style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;border-radius:8px">
+            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            Renew PaymentHood License
+        </a>
+    </div>
+</div>
+<?php endif; ?>
 <div class="ph-gateway-apps">
 <?php foreach ($apps as $app) : ?>
     <?php if (!is_array($app)) { continue; } ?>
