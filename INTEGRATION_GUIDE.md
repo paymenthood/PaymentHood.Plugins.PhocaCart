@@ -23,6 +23,7 @@
    - 6.4 [GET /api/apps/{appId}/payment-profiles/payment-checkout-methods](#64-get-apiappsappidpayment-profilespayment-checkout-methods)
    - 6.5 [GET /api/apps/providers](#65-get-apiappsproviders)
    - 6.6 [POST /api/apps/{appId}/payments/hosted-page](#66-post-apiv1appsappidpaymentshosted-page)
+   - 6.7 [GET /api/apps/{appId}/payments/referenceId:{orderId}](#67-get-apiappsappidpaymentsreferenceidorderid)
 7. [Admin Area — Settings UI](#7-admin-area--settings-ui)
    - 7.1 [Fields Required](#71-fields-required)
    - 7.2 [OAuth Connect Card HTML](#72-oauth-connect-card-html)
@@ -39,20 +40,31 @@
    - 8.5 [Payment Card Inline CSS](#85-payment-card-inline-css)
    - 8.6 [Provider Icon Strip (Checkout Payment List)](#86-provider-icon-strip-checkout-payment-list)
    - 8.7 [Localhost Warning Banner](#87-localhost-warning-banner)
+   - 8.8 [Sandbox Badge](#88-sandbox-badge)
+   - 8.9 [Service Unavailable State (Empty Checkout Methods)](#89-service-unavailable-state-empty-checkout-methods)
 9. [Callback URLs & Webhook Handling](#9-callback-urls--webhook-handling)
    - 9.1 [Return URL](#91-return-url)
    - 9.2 [Cancel URL](#92-cancel-url)
    - 9.3 [Webhook / IPN](#93-webhook--ipn)
    - 9.4 [Webhook Payload Schema](#94-webhook-payload-schema)
    - 9.5 [Order Status Mapping](#95-order-status-mapping)
-10. [Amount Calculation](#10-amount-calculation)
-11. [Hosted Payment Request — Full Payload Reference](#11-hosted-payment-request--full-payload-reference)
-12. [Provider Icon Handling](#12-provider-icon-handling)
-13. [HMAC Signature Utility](#13-hmac-signature-utility)
-14. [Security Checklist](#14-security-checklist)
-15. [Admin Area vs. Frontend — Separation of Concerns](#15-admin-area-vs-frontend--separation-of-concerns)
-16. [Language Strings Reference](#16-language-strings-reference)
-17. [Integration Checklist for Any Platform](#17-integration-checklist-for-any-platform)
+10. [Payment Result / Confirmation Card](#10-payment-result--confirmation-card)
+    - 10.1 [Result Card States](#101-result-card-states)
+    - 10.2 [Result Card HTML Structure](#102-result-card-html-structure)
+    - 10.3 [Result Card CSS](#103-result-card-css)
+    - 10.4 [Service Unavailable Card (AppInactiveException)](#104-service-unavailable-card-appinactiveexception)
+11. [Error Handling — API Exceptions](#11-error-handling--api-exceptions)
+    - 11.1 [AppInactiveException (HTTP 400)](#111-appinactiveexception-http-400)
+    - 11.2 [Payment Already Used (HTTP 400)](#112-payment-already-used-http-400)
+    - 11.3 [Empty Checkout Methods](#113-empty-checkout-methods)
+12. [Amount Calculation](#12-amount-calculation)
+13. [Hosted Payment Request — Full Payload Reference](#13-hosted-payment-request--full-payload-reference)
+14. [Provider Icon Handling](#14-provider-icon-handling)
+15. [HMAC Signature Utility](#15-hmac-signature-utility)
+16. [Security Checklist](#16-security-checklist)
+17. [Admin Area vs. Frontend — Separation of Concerns](#17-admin-area-vs-frontend--separation-of-concerns)
+18. [Language Strings Reference](#18-language-strings-reference)
+19. [Integration Checklist for Any Platform](#19-integration-checklist-for-any-platform)
 
 ---
 
@@ -581,6 +593,37 @@ curl -X POST \
 
 `redirectUrl` — redirect the buyer here (or render it as the CTA button `href`).  
 If `redirectUrl` is absent or the API call fails — log the error and display a disabled/error state button.
+
+**Error responses to handle specifically:**
+- HTTP 400 with `TypeName: "AppInactiveException"` → app license expired, show "Service Unavailable" (see [Section 11.1](#111-appinactiveexception-http-400))
+- HTTP 400 with any other body → possibly "payment already used" for this order (see [Section 11.2](#112-payment-already-used-http-400))
+
+---
+
+### 6.7 GET /api/apps/{appId}/payments/referenceId:{orderId}
+
+Retrieve an existing payment session by your order reference ID. Useful to check if a payment already exists for a given order (e.g., to recover a `redirectUrl` for a previously created session).
+
+```bash
+curl -X GET \
+  "https://payment-service-stage.arthurcraftlab.com/api/apps/{appId}/payments/referenceId:{orderId}" \
+  -H "Authorization: Bearer {token}" \
+  -H "Content-Type: application/json"
+```
+
+**Response 200:**
+```json
+{
+  "paymentId":      "pay-uuid",
+  "paymentState":   "Created",
+  "redirectUrl":    "https://checkout.paymenthood.io/sessions/abc123",
+  "referenceId":    "1234",
+  "amount":         99.99,
+  "currency":       "USD"
+}
+```
+
+**Usage:** When `POST /payments/hosted-page` returns HTTP 400, try fetching an existing payment for that order. If found and `paymentState` is still `"Created"`, reuse the `redirectUrl`.
 
 ---
 
@@ -1556,6 +1599,150 @@ $isLocalhost = isLocalhostUrl($yourSiteBaseUrl)
 
 ---
 
+### 8.8 Sandbox Badge
+
+When the plugin is in sandbox mode, display a prominent amber/yellow badge inline with the Order ID in both the payment card and the confirmation/result card. This makes it immediately obvious to developers and testers that they are in test mode.
+
+**Detection:**
+```php
+$isSandbox = (int) $config['sandbox'] === 1;
+```
+
+**Badge HTML (payment card — inside `.ph-order-ref`):**
+```html
+<span class="ph-sandbox-badge">
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+       stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 9v4"/>
+    <path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636-2.87L13.637 3.59a1.914 1.914 0 0 0-3.274 0z"/>
+    <path d="M12 17h.01"/>
+  </svg>
+  Sandbox
+</span>
+```
+
+**Badge CSS (payment card):**
+```css
+.ph-sandbox-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    background: rgba(251, 191, 36, .15);
+    border: 1px solid rgba(251, 191, 36, .4);
+    color: #b45309;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+}
+.ph-sandbox-badge svg { width: 12px; height: 12px; flex-shrink: 0; }
+```
+
+**Badge CSS (result/confirmation card) — uses `.phrc-sandbox` class:**
+```css
+.phrc-sandbox {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 12px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    background: rgba(251, 191, 36, .15);
+    border: 1px solid rgba(251, 191, 36, .4);
+    color: #b45309;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+}
+.phrc-sandbox svg { width: 12px; height: 12px; flex-shrink: 0; }
+```
+
+**Placement in payment card:**
+```html
+<div class="ph-order-ref">
+  <!-- sandbox badge appears first (if sandbox mode) -->
+  <span class="ph-sandbox-badge">...</span>
+  <span>
+    <svg><!-- clipboard icon --></svg>
+    Order #1234
+  </span>
+</div>
+```
+
+The `.ph-order-ref` container uses flexbox to align items inline:
+```css
+.ph-order-ref {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin-bottom: 16px;
+    font-size: 13px;
+    color: #64748b;
+}
+```
+
+**Placement in result/confirmation card:**
+```html
+<div class="phrc-row">
+  <span class="phrc-lbl">Order ID</span>
+  <span class="phrc-val">
+    <span class="phrc-sandbox"><!-- same SVG -->Sandbox</span>
+    #1234
+  </span>
+</div>
+```
+
+---
+
+### 8.9 Service Unavailable State (Empty Checkout Methods)
+
+When `fetchCheckoutMethods(appId, token)` returns an empty array or the rendered `$cards` HTML is empty, do **not** show the "Continue to Pay" button. Instead, render a stripped-down card with only the Paymenthood header and an informational message.
+
+**Condition:**
+```php
+if (empty($methods) || $cards === '') {
+    // Render simplified card with unavailable message — no pay button
+}
+```
+
+**HTML structure:**
+```html
+<style>/* same payment card CSS as normal */</style>
+<div id="ph-wrap">
+  <div id="ph-card">
+    <div id="ph-card-header">
+      <div class="ph-brand">
+        <img src="{logoBase64}" alt="Paymenthood" class="ph-brand-logo">
+      </div>
+    </div>
+    <div id="ph-card-body">
+      <div class="ph-redirect-msg" style="margin-bottom:0">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+             stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="12" y1="8" x2="12" y2="12"/>
+          <line x1="12" y1="16" x2="12.01" y2="16"/>
+        </svg>
+        <span>Payment service is temporarily unavailable. Please try again later.</span>
+      </div>
+    </div>
+  </div>
+</div>
+```
+
+**Key differences from normal card:**
+- No provider tiles (`.ph-methods` grid is omitted)
+- No divider
+- No order ref row
+- No "Continue to Pay" button
+- The info message uses the existing `.ph-redirect-msg` styles with `margin-bottom:0`
+
+---
+
 ## 9. Callback URLs & Webhook Handling
 
 ### 9.1 Return URL
@@ -1678,7 +1865,429 @@ $newStatus = match (strtolower($paymentState)) {
 
 ---
 
-## 10. Amount Calculation
+## 10. Payment Result / Confirmation Card
+
+After the buyer returns from Paymenthood (via the return URL), render a styled confirmation card showing the payment outcome. This replaces any default platform "thank you" message with a rich Paymenthood-branded card.
+
+### 10.1 Result Card States
+
+The card has four visual states based on the payment outcome:
+
+| State | Header gradient | Icon | Header title | Badge |
+|-------|-----------------|------|--------------|-------|
+| **Captured / Success** | `#065f46 → #047857` (green) | Checkmark | Payment Confirmed | `background:#059669` "Captured" |
+| **Failed** | `#7f1d1d → #991b1b` (red) | X circle | Payment Failed | `background:#dc2626` "Failed" |
+| **Pending / Created** | `#1e3a5f → #1e40af` (blue) | Clock | Payment Processing | `background:#2563eb` "Processing" |
+| **Service Unavailable** | `#7f1d1d → #991b1b` (red) | Info circle | Service Unavailable | N/A — different card |
+
+**Determining the state:**
+
+After the buyer returns via the return URL, query the Paymenthood API to check the actual payment status:
+
+```php
+// Call GET /api/apps/{appId}/payments/referenceId:{orderId}
+$response = $httpClient->get(
+    PAYMENT_API_URL . "/api/apps/{$appId}/payments/referenceId:{$orderId}",
+    ['Authorization' => "Bearer {$token}"]
+);
+
+$paymentData = json_decode($response->body, true);
+$paymentState = strtolower($paymentData['paymentState'] ?? '');
+
+// Map to display state
+$isConfirmed = in_array($paymentState, ['completed', 'captured', 'success', 'paid'], true);
+$isFailed    = in_array($paymentState, ['failed', 'declined', 'expired', 'voided'], true);
+$isPending   = !$isConfirmed && !$isFailed; // includes "created", "pending"
+```
+
+---
+
+### 10.2 Result Card HTML Structure
+
+```html
+<style>
+/* --- Result card CSS (see Section 10.3) --- */
+</style>
+
+<div class="phrc">
+  <!-- Header: colored gradient based on state -->
+  <div class="phrc-top">
+    <div class="phrc-check">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+           stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <!-- Icon path changes by state:
+             Success: <polyline points="20 6 9 17 4 12"/>
+             Failed:  <circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>
+             Pending: <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
+        -->
+      </svg>
+    </div>
+    <h3 class="phrc-h">{headerTitle}</h3>
+    <p class="phrc-sub">{headerSubtitle}</p>
+  </div>
+
+  <!-- Body -->
+  <div class="phrc-body">
+    <p class="phrc-amt">{currencySymbol}{amount}</p>
+    <p class="phrc-cur">{CURRENCY_CODE}</p>
+
+    <div class="phrc-rows">
+      <div class="phrc-row">
+        <span class="phrc-lbl">Order ID</span>
+        <span class="phrc-val">
+          <!-- Sandbox badge (if sandbox mode) -->
+          <span class="phrc-sandbox">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                 stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 9v4"/>
+              <path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636-2.87L13.637 3.59a1.914 1.914 0 0 0-3.274 0z"/>
+              <path d="M12 17h.01"/>
+            </svg>
+            Sandbox
+          </span>
+          #{orderId}
+        </span>
+      </div>
+      <div class="phrc-row">
+        <span class="phrc-lbl">Date</span>
+        <span class="phrc-val">{formattedDate}</span>
+      </div>
+      <div class="phrc-row">
+        <span class="phrc-lbl">Payment Method</span>
+        <span class="phrc-val">Paymenthood</span>
+      </div>
+    </div>
+
+    <!-- Status badge -->
+    <div class="phrc-badge">
+      <span class="phrc-dot"></span>
+      {badgeText}
+    </div>
+
+    <!-- "Continue Payment" button — only for non-confirmed states when redirectUrl is available -->
+    <!-- e.g. if the buyer returned early or payment is still pending -->
+    <a href="{redirectUrl}" class="phrc-continue">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+           stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>
+      </svg>
+      Continue Payment
+    </a>
+  </div>
+</div>
+```
+
+**Header state values:**
+
+| State | `headerTitle` | `headerSub` | Icon path |
+|-------|---------------|-------------|-----------|
+| Captured | `Payment Confirmed` | `Your payment has been successfully processed` | `<polyline points="20 6 9 17 4 12"/>` |
+| Failed | `Payment Failed` | `Your payment could not be processed` | `<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>` |
+| Pending | `Payment Processing` | `Your payment is being processed` | `<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>` |
+
+**Badge values:**
+
+| State | `badgeText` | `badgeBg` CSS | `dotColor` CSS |
+|-------|-------------|---------------|----------------|
+| Captured | `Captured` | `background:#059669` | `#34d399` |
+| Failed | `Failed` | `background:#dc2626` | `#fca5a5` |
+| Pending | `Processing` | `background:#2563eb` | `#93c5fd` |
+
+**Continue Payment button logic:**
+- Only show when payment is NOT confirmed (`$isConfirmed === false`)
+- Only show when a valid `redirectUrl` is available (fetched from API or stored)
+- If state is "captured", hide the button entirely
+
+---
+
+### 10.3 Result Card CSS
+
+```css
+.phrc {
+    max-width: 560px;
+    margin: 0 auto;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #fff;
+    border-radius: 24px;
+    border: 1.5px solid #e2e8f0;
+    overflow: hidden;
+    text-align: center;
+}
+.phrc-top {
+    padding: 40px 32px 28px;
+    /* gradient set dynamically per state — see table above */
+    background: linear-gradient(135deg, var(--phrc-grad-from) 0%, var(--phrc-grad-to) 100%);
+}
+.phrc-check {
+    width: 64px; height: 64px;
+    background: rgba(255,255,255,.15);
+    border: 2px solid rgba(255,255,255,.3);
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 16px;
+    backdrop-filter: blur(4px);
+}
+.phrc-check svg { width: 32px; height: 32px; stroke: #fff; fill: none; }
+.phrc-h { font-size: 22px; font-weight: 700; color: #fff; margin: 0; letter-spacing: -.3px; }
+.phrc-sub { font-size: 15px; color: rgba(255,255,255,.7); margin: 8px 0 0; font-weight: 400; }
+.phrc-body { padding: 32px 32px 28px; }
+.phrc-amt { font-size: 38px; font-weight: 800; color: #111827; margin: 0 0 4px; letter-spacing: -.5px; }
+.phrc-cur { font-size: 13px; color: #6b7280; text-transform: uppercase; letter-spacing: 1px; font-weight: 600; margin-bottom: 24px; }
+.phrc-rows { border-top: 1px solid #f1f5f9; padding-top: 20px; }
+.phrc-row { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid #f8fafc; }
+.phrc-row:last-child { border-bottom: none; }
+.phrc-lbl { font-size: 14px; color: #94a3b8; font-weight: 500; }
+.phrc-val { font-size: 15px; color: #1e293b; font-weight: 600; }
+.phrc-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 20px;
+    /* background set dynamically per state */
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+    padding: 10px 20px;
+    border-radius: 20px;
+}
+.phrc-dot {
+    width: 8px; height: 8px;
+    /* background set dynamically per state */
+    border-radius: 50%;
+    animation: phrc-p 2s infinite;
+}
+@keyframes phrc-p { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
+.phrc-continue {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 20px;
+    padding: 14px 28px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, #1d4ed8 0%, #0f172a 100%);
+    color: #fff;
+    font-size: 15px;
+    font-weight: 700;
+    text-decoration: none;
+    letter-spacing: -.01em;
+    transition: opacity .15s, transform .1s;
+}
+.phrc-continue:hover { opacity: .92; transform: translateY(-1px); }
+.phrc-sandbox {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-right: 6px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    background: rgba(251, 191, 36, .15);
+    border: 1px solid rgba(251, 191, 36, .4);
+    color: #b45309;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+}
+.phrc-sandbox svg { width: 12px; height: 12px; flex-shrink: 0; }
+```
+
+> **Note:** In production, this CSS is injected inline as a `<style>` tag within the card HTML (not a separate file), since the result page HTML is rendered from the backend as a single block.
+
+---
+
+### 10.4 Service Unavailable Card (AppInactiveException)
+
+When the hosted payment API returns `AppInactiveException` (see [Section 11.1](#111-appinactiveexception-http-400)), redirect the buyer to the result page with a query parameter like `?ph_error=inactive`. On the result page, detect this parameter and render a red "Service Unavailable" card instead of the normal confirmation card.
+
+**Detection:**
+```php
+$phError = $request->getQuery('ph_error', '');
+if ($phError === 'inactive') {
+    // Render service-unavailable card instead of normal confirmation
+    return buildServiceUnavailableCard();
+}
+```
+
+**Full HTML:**
+```html
+<style>
+.phrc-unavail {
+    max-width: 560px;
+    margin: 0 auto;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #fff;
+    border-radius: 24px;
+    border: 1.5px solid #e2e8f0;
+    overflow: hidden;
+    text-align: center;
+}
+.phrc-unavail-top {
+    padding: 40px 32px 28px;
+    background: linear-gradient(135deg, #7f1d1d 0%, #991b1b 100%);
+}
+.phrc-unavail-icon {
+    width: 64px; height: 64px;
+    background: rgba(255,255,255,.15);
+    border: 2px solid rgba(255,255,255,.3);
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 16px;
+    backdrop-filter: blur(4px);
+}
+.phrc-unavail-icon svg { width: 32px; height: 32px; stroke: #fff; fill: none; }
+.phrc-unavail h3 { font-size: 22px; font-weight: 700; color: #fff; margin: 0; letter-spacing: -.3px; }
+.phrc-unavail .phrc-unavail-sub { font-size: 15px; color: rgba(255,255,255,.7); margin: 8px 0 0; font-weight: 400; }
+.phrc-unavail-body { padding: 32px 32px 28px; }
+.phrc-unavail-msg { font-size: 16px; color: #1e293b; font-weight: 500; line-height: 1.6; margin: 0 0 16px; }
+.phrc-unavail-hint { font-size: 14px; color: #64748b; margin: 0; }
+</style>
+
+<div class="phrc-unavail">
+  <div class="phrc-unavail-top">
+    <div class="phrc-unavail-icon">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+           stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="10"/>
+        <line x1="12" y1="8" x2="12" y2="12"/>
+        <line x1="12" y1="16" x2="12.01" y2="16"/>
+      </svg>
+    </div>
+    <h3>Service Unavailable</h3>
+    <p class="phrc-unavail-sub">Payment service is temporarily offline</p>
+  </div>
+  <div class="phrc-unavail-body">
+    <p class="phrc-unavail-msg">
+      Payment service is temporarily unavailable.<br>
+      Please contact the store administrator.
+    </p>
+    <p class="phrc-unavail-hint">We apologize for the inconvenience. Please try again later.</p>
+  </div>
+</div>
+```
+
+---
+
+## 11. Error Handling — API Exceptions
+
+### 11.1 AppInactiveException (HTTP 400)
+
+When the app's license has expired or the app has been deactivated, the hosted-page API returns:
+
+```http
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+
+{
+  "TypeName": "AppInactiveException",
+  "TypeFullName": "PaymentHood.Exceptions.AppInactiveException",
+  "Message": "App is not active.",
+  "Data": {}
+}
+```
+
+**Handling flow:**
+
+```php
+$response = $httpClient->post($hostedPageUrl, $payload, $headers);
+
+if ($response->code === 400) {
+    $errorBody = json_decode((string) $response->body, true);
+
+    // Check for AppInactiveException FIRST
+    if (is_array($errorBody) && ($errorBody['TypeName'] ?? '') === 'AppInactiveException') {
+        $this->log("Order #{$orderId} — App is inactive (license expired).", 'WARNING');
+        return 'APP_INACTIVE'; // sentinel value
+    }
+
+    // Otherwise try to recover existing payment session
+    $existingUrl = $this->fetchExistingPaymentRedirectUrl($appId, $token, $orderId);
+    if ($existingUrl !== null) {
+        return $existingUrl;
+    }
+}
+```
+
+**What to do with `APP_INACTIVE` sentinel:**
+- In your payment AJAX handler or payment rendering method, detect the sentinel value
+- Redirect the buyer to the result/response page with `?ph_error=inactive`
+- On the result page, detect `ph_error=inactive` and render the "Service Unavailable" card ([Section 10.4](#104-service-unavailable-card-appinactiveexception))
+
+```php
+if ($redirectUrl === 'APP_INACTIVE') {
+    $resultUrl = $baseUrl . 'payment/result?ph_error=inactive';
+    header('Location: ' . $resultUrl);
+    exit;
+}
+```
+
+---
+
+### 11.2 Payment Already Used (HTTP 400)
+
+When a hosted payment has already been created for this order (duplicate request), the API returns HTTP 400 with a generic error. The recovery strategy is to look up the existing payment by reference ID:
+
+```php
+function fetchExistingPaymentRedirectUrl(string $appId, string $token, int $orderId): ?string
+{
+    $url = PAYMENT_API_URL . "/api/apps/{$appId}/payments/referenceId:{$orderId}";
+
+    $response = $httpClient->get($url, [
+        'Authorization' => "Bearer {$token}",
+        'Content-Type'  => 'application/json',
+    ]);
+
+    if ($response->code !== 200) {
+        return null;
+    }
+
+    $data = json_decode((string) $response->body, true);
+    $state = strtolower($data['paymentState'] ?? '');
+    $redirectUrl = $data['redirectUrl'] ?? null;
+
+    // Only reuse if the payment is still in "Created" state (not yet used)
+    if ($state === 'created' && !empty($redirectUrl)) {
+        return $redirectUrl;
+    }
+
+    return null;
+}
+```
+
+**Sentinel values returned by the payment creation function:**
+
+| Return value | Meaning | Action |
+|--------------|---------|--------|
+| `'APP_INACTIVE'` | App license expired | Redirect to result page with `?ph_error=inactive` |
+| Valid URL string | Hosted page URL (new or recovered) | Redirect buyer to Paymenthood checkout |
+| `null` or empty | Unrecoverable error | Show disabled button with error alert |
+
+---
+
+### 11.3 Empty Checkout Methods
+
+When `GET /api/apps/{appId}/payment-profiles/payment-checkout-methods` returns an empty array `[]`, it means no payment methods are configured or available for this app.
+
+**Handling:**
+- Do NOT show the "Continue to Pay" button
+- Render the payment card in "unavailable" state (see [Section 8.9](#89-service-unavailable-state-empty-checkout-methods))
+- Log a warning for administrators
+
+```php
+$methods = $this->fetchCheckoutMethods($appId, $token);
+
+if (empty($methods)) {
+    $this->log("Order #{$orderId} — No checkout methods available.", 'WARNING');
+    // Render simplified card with unavailable message (no pay button)
+}
+```
+
+---
+
+## 12. Amount Calculation
 
 When calculating the total to send to the hosted-page API, apply the store's currency exchange rate and round to 2 decimal places:
 
@@ -1718,7 +2327,7 @@ foreach ($order->totals as $row) {
 
 ---
 
-## 11. Hosted Payment Request — Full Payload Reference
+## 13. Hosted Payment Request — Full Payload Reference
 
 ```json
 {
@@ -1792,7 +2401,7 @@ function generateUuid(): string {
 
 ---
 
-## 12. Provider Icon Handling
+## 14. Provider Icon Handling
 
 ### Inline SVG icons (server-side)
 
@@ -1840,7 +2449,7 @@ function isSafeIconUrl(url) {
 
 ---
 
-## 13. HMAC Signature Utility
+## 15. HMAC Signature Utility
 
 Available for any additional signature-based verification needs:
 
@@ -1868,7 +2477,7 @@ function verifySignature(array $data, string $receivedSig, string $secretKey): b
 
 ---
 
-## 14. Security Checklist
+## 16. Security Checklist
 
 | Concern | Required implementation |
 |---------|------------------------|
@@ -1885,7 +2494,7 @@ function verifySignature(array $data, string $receivedSig, string $secretKey): b
 
 ---
 
-## 15. Admin Area vs. Frontend — Separation of Concerns
+## 17. Admin Area vs. Frontend — Separation of Concerns
 
 | Concern | Admin only | Frontend only | Both |
 |---------|:-:|:-:|:-:|
@@ -1909,7 +2518,7 @@ function verifySignature(array $data, string $receivedSig, string $secretKey): b
 
 ---
 
-## 16. Language Strings Reference
+## 18. Language Strings Reference
 
 Translate these strings for any locale:
 
@@ -1944,10 +2553,26 @@ Translate these strings for any locale:
 | `REDIRECT_TO_PAYMENTHOOD` | You will be redirected to Paymenthood in order to perform and complete your payment securely. |
 | `POS_NOTICE` | Use the Paymenthood terminal to collect payment for this order. |
 | `LOG_LABEL` | Debug Log |
+| `SERVICE_UNAVAILABLE_TITLE` | Service Unavailable |
+| `SERVICE_UNAVAILABLE_SUB` | Payment service is temporarily offline |
+| `SERVICE_UNAVAILABLE_MSG` | Payment service is temporarily unavailable. Please contact the store administrator. |
+| `SERVICE_UNAVAILABLE_HINT` | We apologize for the inconvenience. Please try again later. |
+| `EMPTY_METHODS_MSG` | Payment service is temporarily unavailable. Please try again later. |
+| `PAYMENT_CONFIRMED_TITLE` | Payment Confirmed |
+| `PAYMENT_CONFIRMED_SUB` | Your payment has been successfully processed |
+| `PAYMENT_FAILED_TITLE` | Payment Failed |
+| `PAYMENT_FAILED_SUB` | Your payment could not be processed |
+| `PAYMENT_PROCESSING_TITLE` | Payment Processing |
+| `PAYMENT_PROCESSING_SUB` | Your payment is being processed |
+| `BADGE_CAPTURED` | Captured |
+| `BADGE_FAILED` | Failed |
+| `BADGE_PROCESSING` | Processing |
+| `CONTINUE_PAYMENT` | Continue Payment |
+| `SANDBOX_BADGE` | Sandbox |
 
 ---
 
-## 17. Integration Checklist for Any Platform
+## 19. Integration Checklist for Any Platform
 
 Work through this list when building a new Paymenthood integration on any platform:
 
@@ -1976,11 +2601,20 @@ Work through this list when building a new Paymenthood integration on any platfo
 - [ ] On checkout page load: look up Paymenthood payment method DB ID, inject icon strip JS
 - [ ] Implement lightweight AJAX endpoint that proxies checkout methods JSON (no CSRF, no tokens exposed to browser)
 - [ ] In payment render step: load active credentials, call `POST /api/apps/{appId}/payments/hosted-page`
+- [ ] Handle `AppInactiveException` (HTTP 400) — return `'APP_INACTIVE'` sentinel
+- [ ] Handle "payment already used" (HTTP 400) — try `GET /payments/referenceId:{orderId}` to recover existing `redirectUrl`
+- [ ] Handle empty checkout methods — render "unavailable" card without pay button
 - [ ] Detect localhost/private IP and show warning banner
 - [ ] Render payment card HTML with all provider tiles
 - [ ] Embed logo as base64 in payment card header
-- [ ] Render CTA button as `<a href="{redirectUrl}">` or disabled `<button>` on API failure
-- [ ] Implement return URL handler (log only — do not change order status here)
+- [ ] Display sandbox badge inline with Order ID when sandbox mode is active
+- [ ] Render CTA button as `<a href="{redirectUrl}">` or disabled `<button>` on unrecoverable API failure
+- [ ] Implement return URL handler:
+  - [ ] Query `GET /api/apps/{appId}/payments/referenceId:{orderId}` for actual payment state
+  - [ ] Render confirmation card with correct state (captured/failed/pending)
+  - [ ] Include sandbox badge in result card when sandbox mode
+  - [ ] Show "Continue Payment" button for non-confirmed states with available `redirectUrl`
+- [ ] Implement `?ph_error=inactive` detection on result page → render "Service Unavailable" card
 - [ ] Implement cancel URL handler (restore cart, show message)
 - [ ] Implement webhook / IPN endpoint:
   - [ ] Validate `Authorization: Bearer {secret}` using `hash_equals()`
