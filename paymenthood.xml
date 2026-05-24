@@ -69,6 +69,7 @@
                     description="PLG_PCP_PAYMENTHOOD_STATUS_SUCCESS_DESC"
                     default="2"
                     min="1"
+                    class="w-auto"
                 />
 
                 <field
@@ -78,6 +79,7 @@
                     description="PLG_PCP_PAYMENTHOOD_STATUS_PENDING_DESC"
                     default="1"
                     min="1"
+                    class="w-auto"
                 />
 
                 <field
@@ -87,6 +89,7 @@
                     description="PLG_PCP_PAYMENTHOOD_STATUS_FAILED_DESC"
                     default="3"
                     min="1"
+                    class="w-auto"
                 />
 
                 <field
@@ -94,27 +97,12 @@
                     type="number"
                     label="PLG_PCP_PAYMENTHOOD_STATUS_CANCELLED_LABEL"
                     description="PLG_PCP_PAYMENTHOOD_STATUS_CANCELLED_DESC"
-                    default="4"
-                    min="1"
-                />
-
-                <field
-                    name="order_status_refunded"
-                    type="number"
-                    label="PLG_PCP_PAYMENTHOOD_STATUS_REFUNDED_LABEL"
-                    description="PLG_PCP_PAYMENTHOOD_STATUS_REFUNDED_DESC"
                     default="3"
                     min="1"
+                    class="w-auto"
                 />
 
-                <field
-                    name="order_status_disputed"
-                    type="number"
-                    label="PLG_PCP_PAYMENTHOOD_STATUS_DISPUTED_LABEL"
-                    description="PLG_PCP_PAYMENTHOOD_STATUS_DISPUTED_DESC"
-                    default="3"
-                    min="1"
-                />
+
 
                 <!-- Inline log viewer -->
                 <field

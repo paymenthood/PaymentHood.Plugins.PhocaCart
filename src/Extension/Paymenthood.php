@@ -32,6 +32,8 @@ use Joomla\CMS\Log\Log;
 use Joomla\Event\Event;
 use Joomla\Event\SubscriberInterface;
 
+use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ProviderIconHelper;
+
 use function array_diff_key;
 use function array_values;
 use function file_get_contents;
@@ -221,8 +223,8 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
         $newStatus = match ($paymentState) {
             'captured'  => (int) $this->params->get('order_status_success',   2),
             'failed'    => (int) $this->params->get('order_status_failed',    3),
-            'disputed'  => (int) $this->params->get('order_status_disputed',  3),
-            'refunded'  => (int) $this->params->get('order_status_refunded',  3),
+            'disputed'  => (int) $this->params->get('order_status_cancelled', 3),
+            'refunded'  => (int) $this->params->get('order_status_cancelled', 3),
             default     => (int) $this->params->get('order_status_pending',   1),
         };
 
@@ -372,7 +374,7 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
             return;
         }
 
-        $ajaxUrl     = Uri::base() . 'index.php?option=com_ajax&plugin=paymenthood&group=pcp&action=checkoutmethods&format=raw';
+        $ajaxUrl     = Uri::base() . 'index.php?option=com_ajax&plugin=paymenthood&group=pcp&action=checkoutmethods&format=raw&shop=phocacart';
         $jsAjaxUrl   = json_encode($ajaxUrl,         JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         $jsPaymentId = json_encode($paymentMethodId, JSON_UNESCAPED_SLASHES);
 
@@ -491,7 +493,10 @@ JS;
     {
         $eventData = $event->getArgument('eventData');
 
+        $this->log(sprintf('[DEBUG] onPCPbeforeSetPaymentForm fired. pluginname=%s', $eventData['pluginname'] ?? '(not set)'));
+
         if (!isset($eventData['pluginname']) || $eventData['pluginname'] !== $this->getPluginName()) {
+            $this->log(sprintf('[DEBUG] onPCPbeforeSetPaymentForm skipped — pluginname mismatch (got=%s expected=%s)', $eventData['pluginname'] ?? '(not set)', $this->getPluginName()));
             return;
         }
 
@@ -565,7 +570,22 @@ JS;
         $orderId    = isset($orderData['common']->id) ? (int) $orderData['common']->id : 0;
         $currency   = strtoupper((string) ($orderData['common']->currency_code ?? 'USD'));
 
-        $baseUrl    = Uri::base();
+        $baseUrl = Uri::base();
+
+        // When using a reverse proxy / tunnel (e.g. Cloudflare tunnel), the tunnel URL
+        // rotates on each restart but Joomla's configured $live_site keeps the old URL.
+        // Override $baseUrl with the scheme + host from the actual incoming request so
+        // the "Continue to Pay" button URL is always reachable by the user's browser.
+        $requestHost = (string) ($_SERVER['HTTP_HOST'] ?? '');
+        if ($requestHost !== '') {
+            $parsedBase   = parse_url($baseUrl);
+            $configHost   = $parsedBase['host'] ?? '';
+            if ($configHost !== $requestHost) {
+                $scheme  = isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off' ? 'https' : ($parsedBase['scheme'] ?? 'http');
+                $path    = $parsedBase['path'] ?? '/';
+                $baseUrl = $scheme . '://' . $requestHost . $path;
+            }
+        }
 
         $this->log(sprintf('[Order #%d] Payment page rendered. amount=%.2f %s (hosted payment deferred to button click)', $orderId, $finalAmount, $currency));
 
@@ -575,7 +595,7 @@ JS;
         // Build the pay URL — hosted payment will be created when user clicks "Continue to Pay"
         // orderId is embedded in the URL so the AJAX handler can identify the order
         // even if the session is lost (e.g. page reload after a long delay).
-        $payActionUrl = $baseUrl . 'index.php?option=com_ajax&plugin=paymenthood&group=pcp&format=raw&action=pay&order_id=' . $orderId;
+        $payActionUrl = $baseUrl . 'index.php?option=com_ajax&plugin=paymenthood&group=pcp&format=raw&action=pay&shop=phocacart&order_id=' . $orderId;
 
         $html = $this->buildPaymentMethodSelectionForm($checkoutMethods, $payActionUrl, $finalAmount, $currency, $orderId);
 
@@ -1011,11 +1031,11 @@ HTML;
             echo json_encode(['received' => true, 'skipped' => 'already_at_status']);
         } else {
             $newStatus = match ($paymentState) {
-                'captured' => (int) $this->params->get('order_status_success',  2),
-                'failed'   => (int) $this->params->get('order_status_failed',   3),
-                'disputed' => (int) $this->params->get('order_status_disputed', 3),
-                'refunded' => (int) $this->params->get('order_status_refunded', 3),
-                default    => (int) $this->params->get('order_status_pending',  1),
+                'captured' => (int) $this->params->get('order_status_success',   2),
+                'failed'   => (int) $this->params->get('order_status_failed',    3),
+                'disputed' => (int) $this->params->get('order_status_cancelled', 3),
+                'refunded' => (int) $this->params->get('order_status_cancelled', 3),
+                default    => (int) $this->params->get('order_status_pending',   1),
             };
             echo json_encode(['received' => true, 'order_id' => $orderId, 'new_status' => $newStatus]);
         }
@@ -1082,6 +1102,16 @@ HTML;
     {
         $app   = Factory::getApplication();
         $input = $app->getInput();
+
+        // Shop isolation: both this plugin (group=pcp) and the J2Commerce Paymenthood plugin
+        // (group=j2commerce) register onAjaxPaymenthood. Joomla's system/j2commerce plugin
+        // imports all j2commerce plugins on every request, so J2Commerce's handler fires here
+        // too. When the 'shop' discriminator is present and names a different shop, return
+        // immediately so only the correct plugin processes the request.
+        $shop = $input->getString('shop', '');
+        if ($shop !== '' && $shop !== 'phocacart') {
+            return;
+        }
 
         $this->log('Activation callback received. URI: ' . Uri::getInstance()->toString(), Log::INFO);
 
@@ -1492,12 +1522,8 @@ HTML;
                     $provider  = (string) ($profile['paymentProvider']['provider'] ?? '');
                     $safeProvider = htmlspecialchars($provider !== '' ? $provider : 'Payment Provider', ENT_QUOTES, 'UTF-8');
 
-                    if ($iconUri1 !== '' && !str_starts_with($iconUri1, 'https://') && !str_starts_with($iconUri1, 'data:image/')) {
-                        $iconUri1 = '';
-                    }
-                    if ($iconUri2 !== '' && !str_starts_with($iconUri2, 'https://') && !str_starts_with($iconUri2, 'data:image/')) {
-                        $iconUri2 = '';
-                    }
+                    // ProviderIconHelper::inline() already returns either a data: URI,
+                    // an https:// URL, or '' — no additional filtering needed here.
 
                     // iconUri1 = coloured/dark icon for light backgrounds → show directly.
                     // iconUri2 = white/light icon for dark backgrounds → dark pill.
@@ -1662,8 +1688,9 @@ HTML;
                 }
 
                 foreach (['iconUri1', 'iconUri2'] as $iconKey) {
-                    $item['paymentProfile']['paymentProvider'][$iconKey] = $this->inlineSvgIcon(
-                        (string) ($item['paymentProfile']['paymentProvider'][$iconKey] ?? '')
+                    $item['paymentProfile']['paymentProvider'][$iconKey] = ProviderIconHelper::inline(
+                        (string) ($item['paymentProfile']['paymentProvider'][$iconKey] ?? ''),
+                        'plg_pcp_paymenthood'
                     );
                 }
             }
@@ -1676,40 +1703,6 @@ HTML;
         return $methods;
     }
 
-    private function inlineSvgIcon(string $iconUri): string
-    {
-        static $cache = [];
-
-        if ($iconUri === '' || stripos($iconUri, '.svg') === false || str_starts_with($iconUri, 'data:image/')) {
-            return $iconUri;
-        }
-
-        if (isset($cache[$iconUri])) {
-            return $cache[$iconUri];
-        }
-
-        try {
-            $response = HttpFactory::getHttp()->get($iconUri, ['Accept' => 'image/svg+xml,*/*'], 10);
-        } catch (\RuntimeException $e) {
-            $this->log('inlineSvgIcon: icon unreachable - ' . $iconUri . ' - ' . $e->getMessage(), Log::WARNING);
-            return $cache[$iconUri] = $iconUri;
-        }
-
-        $svg = trim((string) $response->body);
-
-        // Strip an optional XML declaration so the check below works
-        // for both bare SVGs and SVGs with an XML header (<?xml version="1.0" encoding="utf-8"...end-tag).
-        $svgBody = preg_replace('/^\s*<\?xml[^?]*\?>/i', '', $svg);
-        $svgBody = ltrim((string) $svgBody);
-
-        if ($response->code !== 200 || stripos($svgBody, '<svg') !== 0) {
-            return $cache[$iconUri] = $iconUri;
-        }
-
-        $svg = $svgBody;
-
-        return $cache[$iconUri] = 'data:image/svg+xml;base64,' . base64_encode($svg);
-    }
 
     /**
      * Returns available checkout methods as a JSON array for the frontend checkout page.

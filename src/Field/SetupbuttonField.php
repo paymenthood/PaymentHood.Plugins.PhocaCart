@@ -581,7 +581,7 @@ class SetupbuttonField extends FormField
                 ],
                 15
             );
-            $this->log('registerWebhookAuth: HTTP=' . $response->code . ($response->code === 200 ? ' OK' : ''));
+            $this->log('registerWebhookAuth: appId=' . $appId . ' webhookSecret=' . $webhookSecret . ' HTTP=' . $response->code . ($response->code === 200 ? ' OK' : ''));
         } catch (\RuntimeException $e) {
             $this->log('registerWebhookAuth: failed — ' . $e->getMessage(), Log::WARNING);
         }

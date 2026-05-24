@@ -15,6 +15,7 @@ use Joomla\CMS\Language\Text;
 use Joomla\CMS\Log\Log;
 use Joomla\CMS\Uri\Uri;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Extension\Paymenthood;
+use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ProviderIconHelper;
 
 use function dirname;
 use function file_exists;
@@ -153,10 +154,10 @@ class ProvidersField extends FormField
             }
         }
 
-        return $this->inlineSvgProviderIcons(array_values($providers));
+        return $this->inlineProviderIcons(array_values($providers));
     }
 
-    private function inlineSvgProviderIcons(array $providers): array
+    private function inlineProviderIcons(array $providers): array
     {
         foreach ($providers as &$provider) {
             if (!is_array($provider)) {
@@ -164,42 +165,16 @@ class ProvidersField extends FormField
             }
 
             foreach (['iconUri1', 'iconUri2'] as $iconKey) {
-                $provider[$iconKey] = $this->inlineSvgIcon((string) ($provider[$iconKey] ?? ''));
+                $provider[$iconKey] = ProviderIconHelper::inline(
+                    (string) ($provider[$iconKey] ?? ''),
+                    'plg_pcp_paymenthood'
+                );
             }
         }
 
         unset($provider);
 
         return $providers;
-    }
-
-    private function inlineSvgIcon(string $iconUri): string
-    {
-        static $cache = [];
-
-        if ($iconUri === '' || stripos($iconUri, '.svg') === false) {
-            return $iconUri;
-        }
-
-        if (isset($cache[$iconUri])) {
-            return $cache[$iconUri];
-        }
-
-        try {
-            $response = HttpFactory::getHttp()->get($iconUri, ['Accept' => 'image/svg+xml,*/*'], 5);
-        } catch (\RuntimeException $e) {
-            $this->log('ProvidersField: icon unreachable — ' . $e->getMessage(), Log::WARNING);
-            return $cache[$iconUri] = $iconUri;
-        }
-
-        $svg = trim((string) $response->body);
-
-        if ($response->code !== 200 || stripos($svg, '<svg') !== 0) {
-            $this->log('ProvidersField: invalid SVG icon response HTTP ' . $response->code, Log::WARNING);
-            return $cache[$iconUri] = $iconUri;
-        }
-
-        return $cache[$iconUri] = 'data:image/svg+xml;base64,' . base64_encode($svg);
     }
 
     private function log(string $message, int $priority = Log::INFO): void
