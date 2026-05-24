@@ -21,6 +21,8 @@ use function bin2hex;
 use function dirname;
 use function is_array;
 use function array_key_exists;
+use function file_exists;
+use function filemtime;
 use function json_decode;
 use function json_encode;
 use function random_bytes;
@@ -34,6 +36,8 @@ class SetupbuttonField extends FormField
     protected $type = 'Setupbutton';
 
     private const STYLESHEET_PATH = 'plugins/pcp/paymenthood/media/css/setupbutton.css';
+
+    private const PROVIDERS_STYLESHEET_PATH = 'plugins/pcp/paymenthood/media/css/providers.css';
 
     private const SCRIPT_PATH = 'plugins/pcp/paymenthood/media/js/setupbutton.js';
 
@@ -56,11 +60,19 @@ class SetupbuttonField extends FormField
         $authorizationCode = $input->get('authorizationCode', '', 'RAW');
         $activationError   = '';
 
+        // Honour a manual cache-refresh request (e.g. from the "Refresh status" link)
+        if ($input->getInt('ph_clear', 0)) {
+            $this->clearAppStatusCache();
+        }
+
         if ($licenseId !== '' && $authorizationCode !== '' && $extensionId > 0) {
             if (!$this->isAlreadyActivated($extensionId, $licenseId)) {
                 [$isError, $message] = $this->processActivation($extensionId, $licenseId, $authorizationCode);
                 if ($isError) {
                     $activationError = $message;
+                } else {
+                    // Invalidate any cached app status so fresh data is fetched on this page load
+                    $this->clearAppStatusCache();
                 }
             } else {
                 $this->log('Activation: skipped — license already activated.');
@@ -93,14 +105,15 @@ class SetupbuttonField extends FormField
             $liveConnected ? 'true' : 'false'
         ));
 
-        $returnUrl = Uri::base()
+        $returnUrl  = Uri::base()
             . 'index.php?option=com_plugins&view=plugin&layout=edit&extension_id=' . $extensionId;
+        $refreshUrl = $returnUrl . '&ph_clear=1';
 
         $setupUrl = Paymenthood::PANEL_URL
             . '/auth/signin?returnUrl=' . urlencode($returnUrl)
             . '&grantAuthorization=true';
 
-        $baseUrl   = Uri::root() . 'plugins/pcp/paymenthood/images/logos/';
+        $baseUrl   = Uri::root(true) . '/plugins/pcp/paymenthood/images/logos/';
         $logoLight = $baseUrl . 'paymenthood-logo-light.png';
         $logoDark  = $baseUrl . 'paymenthood-logo-dark.png';
 
@@ -112,17 +125,21 @@ class SetupbuttonField extends FormField
         $isLocalhost = $this->isLocalhostUrl($siteUrl)
             || ($serverHost !== '' && $this->isLocalhostUrl('http://' . $serverHost . '/'));
 
-        // License expiration: only check the live app
-        $isLicenseExpired = false;
-        $renewUrl         = '';
-        if ($liveConnected) {
-            $isLicenseExpired = !$this->isAppActive($liveAppId, $liveToken);
-            $renewUrl         = rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($liveAppId);
-        }
+        // Fetch app statuses once (uses static in-memory + Joomla disk cache)
+        $noStatus      = ['isSetupCompleted' => false, 'isActive' => true, 'unreachable' => false];
+        $sandboxStatus = $sandboxConnected ? $this->getAppStatus($sandboxAppId, $sandboxToken) : $noStatus;
+        $liveStatus    = $liveConnected    ? $this->getAppStatus($liveAppId,    $liveToken)    : $noStatus;
+
+        // License expiration: only check the live app (skip when API unreachable)
+        $isLicenseExpired = $liveConnected
+            && empty($liveStatus['unreachable'])
+            && empty($liveStatus['isActive']);
+        $renewUrl = $liveConnected ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($liveAppId) : '';
 
         return $this->renderLayout(
             [
                 'activationError'  => $activationError,
+                'refreshUrl'       => $refreshUrl,
                 'isConnected'      => $isConnected,
                 'isLocalhost'      => $isLocalhost,
                 'isLicenseExpired' => $isLicenseExpired,
@@ -134,14 +151,16 @@ class SetupbuttonField extends FormField
                     [
                         'mode'             => 'sandbox',
                         'isConnected'      => $sandboxConnected,
-                        'isSetupCompleted' => $sandboxConnected && $this->isAppSetupCompleted($sandboxAppId, $sandboxToken),
-                        'url'              => $sandboxAppId !== '' ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($sandboxAppId) . '/gateways' : '',
+                        'isSetupCompleted' => $sandboxConnected && !empty($sandboxStatus['isSetupCompleted']),
+                        'isUnreachable'    => $sandboxConnected && !empty($sandboxStatus['unreachable']),
+                        'url'              => $sandboxAppId !== '' ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($sandboxAppId): '',
                     ],
                     [
                         'mode'             => 'live',
                         'isConnected'      => $liveConnected,
-                        'isSetupCompleted' => $liveConnected && $this->isAppSetupCompleted($liveAppId, $liveToken),
-                        'url'              => $liveAppId !== '' ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($liveAppId) . '/gateways' : '',
+                        'isSetupCompleted' => $liveConnected && !empty($liveStatus['isSetupCompleted']),
+                        'isUnreachable'    => $liveConnected && !empty($liveStatus['unreachable']),
+                        'url'              => $liveAppId !== '' ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($liveAppId): '',
                     ],
                 ],
                 'text'            => [
@@ -175,6 +194,16 @@ class SetupbuttonField extends FormField
      * Fetches and caches the app status from GET /api/apps/{appId}.
      * Returns ['isSetupCompleted' => bool, 'isActive' => bool].
      */
+    private function clearAppStatusCache(): void
+    {
+        try {
+            $jCache = Factory::getCache('plg_pcp_paymenthood_appstatus', '');
+            $jCache->clean();
+        } catch (\Exception $e) {
+            // Ignore cache errors
+        }
+    }
+
     private function getAppStatus(string $appId, string $token): array
     {
         static $cache = [];
@@ -184,6 +213,75 @@ class SetupbuttonField extends FormField
         }
 
         $default = ['isSetupCompleted' => false, 'isActive' => true];
+
+        // Only cache the "complete" state (5 min TTL = fast repeated loads once set up).
+        // If the cached value says incomplete, we re-fetch immediately so the user
+        // sees status changes without waiting for the cache to expire.
+        try {
+            $jCache = Factory::getCache('plg_pcp_paymenthood_appstatus', 'callback');
+            $jCache->setCaching(true);
+            $jCache->setLifeTime(5);   // minutes
+
+            $cacheKey = 'appstatus_' . md5($appId);
+
+            $result = $jCache->get(
+                function (string $aId, string $tk) {
+                    return $this->doFetchAppStatus($aId, $tk);
+                },
+                [$appId, $token],
+                $cacheKey,
+                false
+            );
+
+            if (!is_array($result)) {
+                $result = $default;
+            }
+
+            // API was unreachable — don't retry (save time), clear any stale cache entry,
+            // and return immediately so the layout can show an error notice.
+            if (!empty($result['unreachable'])) {
+                $this->clearAppStatusCache();
+                return $cache[$appId] = $result;
+            }
+
+            // Cached "complete" — trust it.
+            if (!empty($result['isSetupCompleted'])) {
+                return $cache[$appId] = $result;
+            }
+
+            // Cached "incomplete" (or just fetched as incomplete):
+            // ignore the cached value, re-fetch directly so we return current data.
+            $fresh = $this->doFetchAppStatus($appId, $token);
+            if (is_array($fresh)) {
+                $result = $fresh;
+            }
+
+            // If the re-fetch also failed, bail without caching.
+            if (!empty($result['unreachable'])) {
+                $this->clearAppStatusCache();
+                return $cache[$appId] = $result;
+            }
+
+            if (!empty($result['isSetupCompleted'])) {
+                // Just transitioned to complete — store in cache for future fast loads.
+                $jCache->store($result, $cacheKey, false);
+            } else {
+                // Still incomplete — wipe cached entry so next load re-fetches too.
+                $this->clearAppStatusCache();
+            }
+
+            return $cache[$appId] = $result;
+        } catch (\Exception $e) {
+            // Cache unavailable — fall through to direct HTTP call
+        }
+
+        return $cache[$appId] = $this->doFetchAppStatus($appId, $token);
+    }
+
+    private function doFetchAppStatus(string $appId, string $token): array
+    {
+        $default     = ['isSetupCompleted' => false, 'isActive' => true, 'unreachable' => false];
+        $unreachable = ['isSetupCompleted' => false, 'isActive' => true, 'unreachable' => true];
 
         $apiUrl = rtrim(Paymenthood::PAYMENT_APP_API_URL, '/') . '/api/apps/' . urlencode($appId);
 
@@ -199,28 +297,29 @@ class SetupbuttonField extends FormField
             );
         } catch (\RuntimeException $e) {
             $this->log('SetupbuttonField: app API unreachable — ' . $e->getMessage(), Log::WARNING);
-            return $cache[$appId] = $default;
+            return $unreachable;
         }
 
         if ($response->code !== 200) {
-            return $cache[$appId] = $default;
+            return $default;
         }
 
         $data = json_decode((string) $response->body, true);
 
         if (!is_array($data)) {
-            return $cache[$appId] = $default;
+            return $default;
         }
 
-        $this->log(sprintf('getAppStatus: appId=%s isConnectFirstGateway=%s isActive=%s',
+        $this->log(sprintf('doFetchAppStatus: appId=%s isConnectFirstGateway=%s isActive=%s',
             $appId,
             isset($data['isConnectFirstGateway']) ? ($data['isConnectFirstGateway'] ? 'true' : 'false') : '(not set)',
             isset($data['isActive']) ? ($data['isActive'] ? 'true' : 'false') : '(not set)'
         ));
 
-        return $cache[$appId] = [
+        return [
             'isSetupCompleted' => !empty($data['isConnectFirstGateway']),
             'isActive'         => !isset($data['isActive']) || !empty($data['isActive']),
+            'unreachable'      => false,
         ];
     }
 
@@ -232,9 +331,10 @@ class SetupbuttonField extends FormField
             return;
         }
 
-        $document = Factory::getApplication()->getDocument();
-        $document->addStyleSheet(Uri::root() . self::STYLESHEET_PATH);
-        $document->addScript(Uri::root() . self::SCRIPT_PATH);
+        $wa = Factory::getApplication()->getDocument()->getWebAssetManager();
+        $wa->registerAndUseStyle('plg.pcp.paymenthood.setupbutton', $this->getAssetUrl(self::STYLESHEET_PATH));
+        $wa->registerAndUseStyle('plg.pcp.paymenthood.providers', $this->getAssetUrl(self::PROVIDERS_STYLESHEET_PATH));
+        $wa->registerAndUseScript('plg.pcp.paymenthood.js', $this->getAssetUrl(self::SCRIPT_PATH));
         $loaded = true;
     }
 
@@ -243,6 +343,14 @@ class SetupbuttonField extends FormField
         $layout = new FileLayout('field.setupbutton', $this->getPluginRootPath() . '/layouts');
 
         return $layout->render($displayData);
+    }
+
+    private function getAssetUrl(string $relativePath): string
+    {
+        $absolutePath = $this->getPluginRootPath() . '/' . str_replace('/', DIRECTORY_SEPARATOR, substr($relativePath, strlen('plugins/pcp/paymenthood/')));
+        $version = file_exists($absolutePath) ? (string) filemtime($absolutePath) : '1';
+
+        return Uri::root(true) . '/' . $relativePath . '?v=' . $version;
     }
 
     /**

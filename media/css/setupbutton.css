@@ -1,3 +1,53 @@
+.ph-gateway-apps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 24px;
+    justify-content: flex-start;
+    max-width: 720px;
+    margin-bottom: 24px;
+}
+
+.ph-gateway-card {
+    flex: 1 1 320px;
+    min-width: 320px;
+    max-width: 350px;
+    background: #fff;
+    border: 1.5px solid #d1d5db;
+    border-radius: 12px;
+    box-shadow: none;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    height: 220px;
+}
+
+.ph-gateway-card--ready {
+    border-color: #22c55e;
+}
+.ph-gateway-card--incomplete {
+    border-color: #f59e0b;
+}
+.ph-gateway-card--disconnected {
+    border-color: #d1d5db;
+}
+
+.ph-gateway-card__body {
+    padding: 24px 20px 20px 20px;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+}
+
+@media (max-width: 1440px) {
+    .ph-gateway-apps {
+        flex-direction: column;
+        gap: 16px;
+    }
+    .ph-gateway-card {
+        max-width: 100%;
+        min-width: 0;
+    }
+}
 .ph-logo-wrap {
     flex-shrink: 0;
     line-height: 0;
@@ -5,17 +55,43 @@
 
 .ph-logo {
     height: 40px;
+    width: auto;
+    max-width: 100%;
+    object-fit: contain;
 }
 
-.ph-logo-dark {
-    display: none;
+/* Light theme: show dark logo, hide light logo */
+.ph-logo--on-dark  { display: none; }
+.ph-logo--on-light { display: block; }
+
+/* Dark / blue admin theme: hide dark logo, show light logo */
+@media (prefers-color-scheme: dark) {
+    .ph-logo--on-light { display: none !important; }
+    .ph-logo--on-dark  { display: block !important; }
 }
 
-.ph-logo-light {
-    display: block;
+[data-bs-theme="dark"] .ph-logo--on-light,
+.joomla-color-scheme-dark .ph-logo--on-light {
+    display: none !important;
+}
+
+[data-bs-theme="dark"] .ph-logo--on-dark,
+.joomla-color-scheme-dark .ph-logo--on-dark {
+    display: block !important;
+}
+
+.ph-card-disconnected {
+    width: 100%;
+    max-width: 720px;
+    border: 1px solid #000 !important;
+    box-shadow: none !important;
 }
 
 .ph-card-disconnected-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    row-gap: 0.75rem;
     background: linear-gradient(180deg, #f7f8fa 0%, #eef2f6 100%);
     border-bottom: 1px solid #e3e8ee;
 }
@@ -37,7 +113,8 @@
     max-width: 720px;
 }
 
-.ph-paymenthood-control-group .card {
+.ph-paymenthood-control-group .card,
+.ph-paymenthood-control-group .ph-providers-card {
     width: 100%;
     max-width: 720px;
 }
@@ -65,6 +142,9 @@
 }
 
 .ph-card-disconnected-title {
+    flex: 1 1 220px;
+    min-width: 0;
+    overflow-wrap: anywhere;
     color: #14213d;
 }
 
@@ -84,17 +164,13 @@
     .ph-paymenthood-setup-control-group {
         padding-left: 0;
     }
+
+    .ph-card-disconnected-header {
+        align-items: flex-start;
+    }
 }
 
 @media (prefers-color-scheme: dark) {
-    .ph-logo-light {
-        display: none !important;
-    }
-
-    .ph-logo-dark {
-        display: block !important;
-    }
-
     .ph-card-disconnected-header {
         background: linear-gradient(180deg, #1e293b 0%, #111827 100%);
         border-bottom-color: #334155;
@@ -129,16 +205,6 @@
     .ph-provider-dark {
         display: block !important;
     }
-}
-
-[data-bs-theme="dark"] .ph-logo-light,
-.joomla-color-scheme-dark .ph-logo-light {
-    display: none !important;
-}
-
-[data-bs-theme="dark"] .ph-logo-dark,
-.joomla-color-scheme-dark .ph-logo-dark {
-    display: block !important;
 }
 
 [data-bs-theme="dark"] .ph-card-disconnected-header,

@@ -17,6 +17,8 @@ use Joomla\CMS\Uri\Uri;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Extension\Paymenthood;
 
 use function dirname;
+use function file_exists;
+use function filemtime;
 use function is_array;
 use function json_decode;
 use function substr;
@@ -47,14 +49,12 @@ class ProvidersField extends FormField
 
         $this->loadAssets();
 
-        return '<div class="ph-connected-only">'
-            . $this->renderLayout(
+        return $this->renderLayout(
                 [
                     'providers' => $providers,
                     'emptyText' => Text::_('PLG_PCP_PAYMENTHOOD_SUPPORTED_GATEWAYS_EMPTY'),
                 ]
-            )
-            . '</div>';
+            );
     }
 
     private function loadAssets(): void
@@ -65,10 +65,10 @@ class ProvidersField extends FormField
             return;
         }
 
-        $document = Factory::getApplication()->getDocument();
-        $document->addStyleSheet(Uri::root() . self::SHARED_STYLESHEET_PATH);
-        $document->addStyleSheet(Uri::root() . self::STYLESHEET_PATH);
-        $document->addScript(Uri::root() . self::SHARED_SCRIPT_PATH);
+        $wa = Factory::getApplication()->getDocument()->getWebAssetManager();
+        $wa->registerAndUseStyle('plg.pcp.paymenthood.setupbutton', $this->getAssetUrl(self::SHARED_STYLESHEET_PATH));
+        $wa->registerAndUseStyle('plg.pcp.paymenthood.providers', $this->getAssetUrl(self::STYLESHEET_PATH));
+        $wa->registerAndUseScript('plg.pcp.paymenthood.js', $this->getAssetUrl(self::SHARED_SCRIPT_PATH));
         $loaded = true;
     }
 
@@ -82,6 +82,14 @@ class ProvidersField extends FormField
     private function getPluginRootPath(): string
     {
         return dirname(__DIR__, 2);
+    }
+
+    private function getAssetUrl(string $relativePath): string
+    {
+        $absolutePath = $this->getPluginRootPath() . '/' . str_replace('/', DIRECTORY_SEPARATOR, substr($relativePath, strlen('plugins/pcp/paymenthood/')));
+        $version = file_exists($absolutePath) ? (string) filemtime($absolutePath) : '1';
+
+        return Uri::root(true) . '/' . $relativePath . '?v=' . $version;
     }
 
     private function fetchAllProviders(): array

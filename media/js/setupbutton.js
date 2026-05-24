@@ -38,6 +38,33 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     };
 
+    var syncProviderGrid = function () {
+        document.querySelectorAll('.ph-providers-grid').forEach(function (grid) {
+            var width = grid.clientWidth;
+            var columns = 5;
+
+            if (width <= 420) {
+                columns = 2;
+            } else if (width <= 560) {
+                columns = 3;
+            } else if (width <= 660) {
+                columns = 4;
+            }
+
+            grid.style.display = 'grid';
+            grid.style.gridTemplateColumns = 'repeat(' + columns + ', minmax(0, 1fr))';
+            grid.style.gridAutoRows = 'minmax(64px, auto)';
+            grid.style.gap = '0.8rem';
+
+            grid.querySelectorAll('.ph-provider-item').forEach(function (item) {
+                item.style.width = '100%';
+                item.style.maxWidth = 'none';
+                item.style.minWidth = '0';
+                item.style.flex = 'none';
+            });
+        });
+    };
+
     var initCardRows = function () {
         var label = document.querySelector('input[name="jform[params][sandbox]"]');
         var labelRow = label ? label.closest('.control-group') : null;
@@ -78,8 +105,103 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     };
 
+    var svgBlobCache = {};
+
+    var fixSvgImages = function (onComplete) {
+        if (!window.fetch || !window.Blob || !window.URL || !URL.createObjectURL) {
+            if (onComplete) { onComplete(); }
+            return;
+        }
+
+        var isSvgUrl = function (url) {
+            if (!url || url.slice(0, 5) === 'blob:' || url.slice(0, 5) === 'data:') { return false; }
+            return url.split('?')[0].toLowerCase().slice(-4) === '.svg';
+        };
+
+        var blobify = function (url) {
+            if (svgBlobCache[url] !== undefined) {
+                return Promise.resolve(svgBlobCache[url]);
+            }
+            return fetch(url, { mode: 'cors', credentials: 'omit' })
+                .then(function (r) {
+                    var ct = (r.headers.get('content-type') || '').toLowerCase();
+                    if (ct.indexOf('svg') !== -1) {
+                        return Promise.resolve(null); // already correct MIME, keep URL as-is
+                    }
+                    return r.text();
+                })
+                .then(function (text) {
+                    if (!text) {
+                        svgBlobCache[url] = url;
+                        return url;
+                    }
+                    var blob = new Blob([text], { type: 'image/svg+xml' });
+                    var blobUrl = URL.createObjectURL(blob);
+                    svgBlobCache[url] = blobUrl;
+                    return blobUrl;
+                })
+                .catch(function () {
+                    svgBlobCache[url] = url;
+                    return url;
+                });
+        };
+
+        var promises = [];
+
+        document.querySelectorAll('.ph-provider-art').forEach(function (img) {
+            var lightUrl = img.dataset.lightSrc || '';
+            var darkUrl  = img.dataset.darkSrc  || '';
+            var srcUrl   = img.getAttribute('src') || '';
+
+            var process = function (url, attr) {
+                if (!isSvgUrl(url)) { return; }
+                var p = blobify(url).then(function (blobUrl) {
+                    if (!blobUrl || blobUrl === url) { return; } // no change needed
+                    if (attr === 'light') { img.dataset.lightSrc = blobUrl; }
+                    if (attr === 'dark')  { img.dataset.darkSrc  = blobUrl; }
+                    if (img.getAttribute('src') === url) {
+                        img.removeAttribute('onerror');
+                        img.src = blobUrl;
+                    }
+                });
+                promises.push(p);
+            };
+
+            process(lightUrl, 'light');
+            process(darkUrl,  'dark');
+            // Also fix current src if it differs from both data attrs (e.g. after onerror swap)
+            if (srcUrl !== lightUrl && srcUrl !== darkUrl) {
+                process(srcUrl, 'src');
+            }
+        });
+
+        if (!promises.length) {
+            if (onComplete) { onComplete(); }
+            return;
+        }
+
+        Promise.all(promises).then(function () {
+            if (onComplete) { onComplete(); }
+        }).catch(function () {
+            if (onComplete) { onComplete(); }
+        });
+    };
+
     initCardRows();
     initProviderImages();
+    fixSvgImages(function () {
+        initProviderImages(); // re-run now that data-light-src / data-dark-src hold blob URLs
+        syncProviderGrid();
+    });
+    syncProviderGrid();
+
+    window.addEventListener('resize', syncProviderGrid);
+
+    if (window.ResizeObserver) {
+        document.querySelectorAll('.ph-providers-card').forEach(function (card) {
+            new ResizeObserver(syncProviderGrid).observe(card);
+        });
+    }
 
     if (!licenseInput) {
         return;

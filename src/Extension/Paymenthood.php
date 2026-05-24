@@ -213,15 +213,17 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
         string $trigger,
         bool   $terminalOnly = false
     ): string {
-        if ($terminalOnly && !in_array($paymentState, ['captured', 'failed', 'disputed'], true)) {
+        if ($terminalOnly && !in_array($paymentState, ['captured', 'failed', 'disputed', 'refunded'], true)) {
             $this->log($trigger . ' skipped — non-terminal state. orderId=' . $orderId . ' paymentState=' . $paymentState);
             return 'skipped';
         }
 
         $newStatus = match ($paymentState) {
-            'captured'           => (int) $this->params->get('order_status_success', 2),
-            'failed', 'disputed' => (int) $this->params->get('order_status_failed', 3),
-            default              => (int) $this->params->get('order_status_pending', 1),
+            'captured'  => (int) $this->params->get('order_status_success',   2),
+            'failed'    => (int) $this->params->get('order_status_failed',    3),
+            'disputed'  => (int) $this->params->get('order_status_disputed',  3),
+            'refunded'  => (int) $this->params->get('order_status_refunded',  3),
+            default     => (int) $this->params->get('order_status_pending',   1),
         };
 
         $orderView   = new \PhocacartOrderView();
@@ -594,6 +596,9 @@ JS;
     {
         $eventData = $event->getArgument('eventData');
 
+        $receivedPlugin = $eventData['pluginname'] ?? '(not set)';
+        $this->log(sprintf('[DEBUG] onPCPbeforeProceedToPayment fired. pluginname=%s', $receivedPlugin));
+
         if (!isset($eventData['pluginname']) || $eventData['pluginname'] !== $this->getPluginName()) {
             return;
         }
@@ -606,6 +611,7 @@ JS;
 
         // Signal PhocaCart to redirect the buyer to the payment view
         $event->setArgument('proceed', 1);
+        $this->log('[DEBUG] proceed=1 set — redirecting to payment view');
     }
 
     // -----------------------------------------------------------------------
@@ -1005,9 +1011,11 @@ HTML;
             echo json_encode(['received' => true, 'skipped' => 'already_at_status']);
         } else {
             $newStatus = match ($paymentState) {
-                'captured'           => (int) $this->params->get('order_status_success', 2),
-                'failed', 'disputed' => (int) $this->params->get('order_status_failed', 3),
-                default              => (int) $this->params->get('order_status_pending', 1),
+                'captured' => (int) $this->params->get('order_status_success',  2),
+                'failed'   => (int) $this->params->get('order_status_failed',   3),
+                'disputed' => (int) $this->params->get('order_status_disputed', 3),
+                'refunded' => (int) $this->params->get('order_status_refunded', 3),
+                default    => (int) $this->params->get('order_status_pending',  1),
             };
             echo json_encode(['received' => true, 'order_id' => $orderId, 'new_status' => $newStatus]);
         }

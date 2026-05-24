@@ -8,6 +8,7 @@
 defined('_JEXEC') or die;
 
 $activationError = (string) ($displayData['activationError'] ?? '');
+$refreshUrl      = htmlspecialchars((string) ($displayData['refreshUrl'] ?? ''), ENT_QUOTES, 'UTF-8');
 $isConnected     = !empty($displayData['isConnected']);
 $isLocalhost     = !empty($displayData['isLocalhost']);
 $setupUrl        = (string) ($displayData['setupUrl'] ?? '');
@@ -55,12 +56,24 @@ $logoDarkEscaped  = htmlspecialchars($logoDark, ENT_QUOTES, 'UTF-8');
 <?php endif; ?>
 
 <?php if (!$isConnected) : ?>
-<div class="card mb-3 ph-card-disconnected" style="max-width:720px; border:1px solid #000; box-shadow:none">
+<div class="card mb-3 ph-card-disconnected">
     <div class="card-header ph-card-disconnected-header d-flex align-items-center gap-3 fw-semibold">
         <div class="ph-logo-wrap">
-            <img src="<?= $logoLightEscaped; ?>" class="ph-logo ph-logo-light" alt="Paymenthood">
-            <img src="<?= $logoDarkEscaped; ?>" class="ph-logo ph-logo-dark" alt="Paymenthood">
-        </div>
+                <img
+                    src="<?= $logoLightEscaped; ?>"
+                    class="ph-logo ph-logo--on-light"
+                    alt="Paymenthood"
+                    loading="eager"
+                    decoding="async"
+                >
+                <img
+                    src="<?= $logoDarkEscaped; ?>"
+                    class="ph-logo ph-logo--on-dark"
+                    alt=""
+                    loading="eager"
+                    decoding="async"
+                >
+            </div>
         <span class="ph-card-disconnected-title"><?= htmlspecialchars($setupRequiredText, ENT_QUOTES, 'UTF-8'); ?></span>
     </div>
     <div class="card-body ph-card-disconnected-body">
@@ -101,9 +114,15 @@ $renewUrl         = htmlspecialchars((string) ($displayData['renewUrl'] ?? ''), 
         : 'Production environment for real payments';
     $appConnected      = !empty($app['isConnected']);
     $appSetupCompleted = !empty($app['isSetupCompleted']);
+    $appUnreachable    = !empty($app['isUnreachable']);
     $url        = htmlspecialchars((string) ($app['url'] ?? ''), ENT_QUOTES, 'UTF-8');
 
-    if ($appConnected && $appSetupCompleted) {
+    if ($appUnreachable) {
+        $statusText  = '';
+        $statusLabel = htmlspecialchars('Cannot reach Paymenthood API', ENT_QUOTES, 'UTF-8');
+        $statusState = 'incomplete';
+        $btnClass    = '';
+    } elseif ($appConnected && $appSetupCompleted) {
         $statusText  = $manageText;
         $statusLabel = htmlspecialchars($modeLabel . ' account has been completed', ENT_QUOTES, 'UTF-8');
         $statusState = 'ready';
@@ -121,8 +140,8 @@ $renewUrl         = htmlspecialchars((string) ($displayData['renewUrl'] ?? ''), 
     }
 
     $modeIcon = $mode === 'sandbox'
-        ? '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v6.5L4.5 18a2 2 0 0 0 1.7 3h11.6a2 2 0 0 0 1.7-3L14 8.5V2"/><path d="M9 2h6"/><path d="M7 14h10"/></svg>'
-        : '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>';
+        ? '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v6.5L4.5 18a2 2 0 0 0 1.7 3h11.6a2 2 0 0 0 1.7-3L14 8.5V2"/><path d="M9 2h6"/><path d="M7 14h10"/></svg>'
+        : '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>';
     ?>
     <div class="ph-gateway-card ph-gateway-card--<?= htmlspecialchars($mode, ENT_QUOTES, 'UTF-8'); ?> ph-gateway-card--<?= $statusState; ?>">
         <div class="ph-gateway-card__accent"></div>
@@ -138,7 +157,12 @@ $renewUrl         = htmlspecialchars((string) ($displayData['renewUrl'] ?? ''), 
                 <span class="ph-gateway-card__dot"></span>
                 <span class="ph-gateway-card__status-text"><?= $statusLabel; ?></span>
             </div>
-            <?php if ($appConnected && $url !== '') : ?>
+            <?php if ($appUnreachable) : ?>
+            <p class="ph-gateway-card__action mb-0" style="font-size:12px;color:#b45309;margin-top:2px">
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.56 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+                Network error — check server connectivity
+            </p>
+            <?php elseif ($appConnected && $url !== '') : ?>
             <a class="btn <?= $btnClass; ?> ph-gateway-card__action" href="<?= $url; ?>" target="_blank" rel="noopener noreferrer">
                 <?= htmlspecialchars($statusText, ENT_QUOTES, 'UTF-8'); ?>
             </a>

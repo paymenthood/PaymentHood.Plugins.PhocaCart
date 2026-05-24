@@ -32,9 +32,11 @@
    - 7.5 [Admin CSS — setupbutton.css](#75-admin-css--setupbuttoncss)
    - 7.6 [Admin CSS — providers.css](#76-admin-css--providerscss)
    - 7.7 [Admin JS — setupbutton.js](#77-admin-js--setupbuttonjs)
+   - 7.8 [Porting to Other Platforms (j2Commerce, WooCommerce, etc.)](#78-porting-to-other-platforms-j2commerce-woocommerce-etc)
 8. [Frontend (Client Area) — Checkout Flow](#8-frontend-client-area--checkout-flow)
    - 8.1 [Step 1 — Signal platform to proceed to payment](#81-step-1--signal-platform-to-proceed-to-payment)
-   - 8.2 [Step 2 — Create hosted payment session](#82-step-2--create-hosted-payment-session)
+   - 8.2 [Step 2 — Render the Payment Card (Deferred Payment Creation)](#82-step-2--render-the-payment-card-deferred-payment-creation)
+   - 8.2a [AJAX Pay Endpoint — Deferred Payment Creation](#82a-ajax-pay-endpoint--deferred-payment-creation)
    - 8.3 [Step 3 — Render the Payment Card](#83-step-3--render-the-payment-card)
    - 8.4 [Payment Card HTML Structure](#84-payment-card-html-structure)
    - 8.5 [Payment Card Inline CSS](#85-payment-card-inline-css)
@@ -48,6 +50,7 @@
    - 9.3 [Webhook / IPN](#93-webhook--ipn)
    - 9.4 [Webhook Payload Schema](#94-webhook-payload-schema)
    - 9.5 [Order Status Mapping](#95-order-status-mapping)
+   - 9.6 [syncPaymentStatus — Shared Status Update Helper](#96-syncpaymentstatus--shared-status-update-helper)
 10. [Payment Result / Confirmation Card](#10-payment-result--confirmation-card)
     - 10.1 [Result Card States](#101-result-card-states)
     - 10.2 [Result Card HTML Structure](#102-result-card-html-structure)
@@ -162,33 +165,44 @@ $logoDark  = $baseUrl . 'paymenthood-logo-dark.png';
 
 ### Admin — dual light/dark logo (CSS-controlled)
 
-Place both `<img>` tags in the header and let CSS switch them:
+Place **two** `<img>` tags and use CSS to show exactly one. Use the `--on-light` / `--on-dark` suffix convention so it's obvious which variant each element is:
 
 ```html
 <div class="ph-logo-wrap">
-    <img src="{logoLight}" class="ph-logo ph-logo-light" alt="Paymenthood">
-    <img src="{logoDark}"  class="ph-logo ph-logo-dark"  alt="Paymenthood">
+    <!-- shown on light/white backgrounds (default) -->
+    <img src="{logoLight}" class="ph-logo ph-logo--on-light" alt="Paymenthood">
+    <!-- shown on dark/blue backgrounds -->
+    <img src="{logoDark}"  class="ph-logo ph-logo--on-dark"  alt="" aria-hidden="true">
 </div>
 ```
 
-```css
-/* Default: light mode */
-.ph-logo-dark  { display: none; }
-.ph-logo-light { display: block; }
+> **Important:** Only the `--on-light` image should carry `alt="Paymenthood"`. The `--on-dark` image is decorative — give it `alt=""` and `aria-hidden="true"` to avoid duplicate screen-reader announcements.
 
-/* OS dark mode */
+```css
+/* Default (light theme): show light-bg logo, hide dark-bg logo */
+.ph-logo--on-dark  { display: none; }
+.ph-logo--on-light { display: block; }
+
+/* OS prefers dark */
 @media (prefers-color-scheme: dark) {
-    .ph-logo-light { display: none !important; }
-    .ph-logo-dark  { display: block !important; }
+    .ph-logo--on-light { display: none !important; }
+    .ph-logo--on-dark  { display: block !important; }
 }
 
-/* Bootstrap 5 / explicit dark class */
-[data-bs-theme="dark"] .ph-logo-light,
-.dark-theme .ph-logo-light { display: none !important; }
+/* Bootstrap 5 data attribute */
+[data-bs-theme="dark"] .ph-logo--on-light { display: none !important; }
+[data-bs-theme="dark"] .ph-logo--on-dark  { display: block !important; }
 
-[data-bs-theme="dark"] .ph-logo-dark,
-.dark-theme .ph-logo-dark  { display: block !important; }
+/* Joomla Atum admin */
+.joomla-color-scheme-dark .ph-logo--on-light { display: none !important; }
+.joomla-color-scheme-dark .ph-logo--on-dark  { display: block !important; }
+
+/* Generic dark-mode class names (add your platform's class here) */
+/* .dark-theme .ph-logo--on-light { display: none !important; } */
+/* .dark-theme .ph-logo--on-dark  { display: block !important; } */
 ```
+
+> **Porting note:** Replace `.joomla-color-scheme-dark` with your platform's dark-mode body/root class. For j2Commerce use `.j2store-dark` or whatever class your admin template adds. The pattern is identical.
 
 ### Frontend payment card — embed logo as base64
 
@@ -346,9 +360,13 @@ Store as a flat JSON/key-value object against your plugin configuration:
   "order_status_success":   "paid",
   "order_status_pending":   "pending",
   "order_status_failed":    "failed",
-  "order_status_cancelled": "cancelled"
+  "order_status_cancelled": "cancelled",
+  "order_status_disputed":  "failed",
+  "order_status_refunded":  "refunded"
 }
 ```
+
+> `order_status_disputed` and `order_status_refunded` are separate from `order_status_failed` so merchants can route them to different order statuses (e.g., a dedicated "Disputed" status for chargeback tracking). They default to the same value as `order_status_failed` when not explicitly configured.
 
 **Active credential selection:**
 ```php
@@ -643,10 +661,12 @@ Everything in this section runs **server-side** and is visible only to authentic
 | `live_token` | Hidden | Live Bearer token |
 | `live_webhook_secret` | Hidden | Live webhook validation secret |
 | `mode` | Radio/toggle | `sandbox` or `live` |
-| `order_status_success` | Text/select | Platform status to set on successful payment |
-| `order_status_pending` | Text/select | Platform status for pending payments |
+| `order_status_success` | Text/select | Platform status to set on successful payment (`captured`) |
+| `order_status_pending` | Text/select | Platform status for pending/created payments |
 | `order_status_failed` | Text/select | Platform status for failed payments |
 | `order_status_cancelled` | Text/select | Platform status for cancelled payments |
+| `order_status_disputed` | Text/select | Platform status for disputed payments (chargeback / fraud review) — default same as failed |
+| `order_status_refunded` | Text/select | Platform status for refunded payments — default same as failed |
 
 All credential fields must be stored programmatically — **never rendered as visible inputs to the admin**.
 
@@ -657,30 +677,40 @@ All credential fields must be stored programmatically — **never rendered as vi
 **State: Not connected**
 
 ```html
-<div class="ph-card ph-card-disconnected">
-    <div class="ph-card-header">
+<!--
+  Use your platform's card wrapper class instead of Bootstrap's "card" if needed.
+  The ph-* classes are defined in setupbutton.css (Section 7.5).
+  If your admin theme overrides card border to transparent, use !important on
+  the ph-card-disconnected border rule (see Section 7.5 note).
+-->
+<div class="card mb-3 ph-card-disconnected">
+    <div class="card-header ph-card-disconnected-header d-flex align-items-center gap-3 fw-semibold">
         <div class="ph-logo-wrap">
-            <img src="{logoLight}" class="ph-logo ph-logo-light" alt="Paymenthood">
-            <img src="{logoDark}"  class="ph-logo ph-logo-dark"  alt="Paymenthood">
+            <!-- Light-theme logo (dark text — visible on white/light backgrounds) -->
+            <img src="{logoLight}" class="ph-logo ph-logo--on-light" alt="Paymenthood" loading="eager" decoding="async">
+            <!-- Dark-theme logo (light text — visible on dark/blue backgrounds) -->
+            <img src="{logoDark}"  class="ph-logo ph-logo--on-dark"  alt="" aria-hidden="true" loading="eager" decoding="async">
         </div>
         <span class="ph-card-disconnected-title">Action required: connect your Paymenthood account</span>
     </div>
-    <div class="ph-card-body">
-        <a href="{setupUrl}" class="ph-btn ph-btn-primary">
+    <div class="card-body ph-card-disconnected-body">
+        <a href="{setupUrl}" class="btn btn-primary">
             &#128279;&nbsp;Connect to Paymenthood
         </a>
     </div>
 </div>
 ```
 
+> **Non-Bootstrap platforms:** Replace `card`, `card-header`, `card-body`, `d-flex`, `align-items-center`, `gap-3`, `fw-semibold`, `mb-3`, and `btn btn-primary` with your platform's equivalent utility classes or remove them entirely — all visual styling is in `setupbutton.css`.
+
 Where `{setupUrl}` is:
 ```
 {PANEL_URL}/auth/signin?returnUrl={urlencode(your-admin-settings-url)}&grantAuthorization=true
 ```
 
-**Activation error — shown when the API call fails:**
+**Activation error — shown when the API call fails (render above the card):**
 ```html
-<div class="ph-alert ph-alert-danger">
+<div class="alert alert-danger" role="alert">
     Activation failed: {errorMessage}
 </div>
 ```
@@ -762,73 +792,170 @@ e.g. https://black-cliff-07cabf01e.7.azurestaticapps.net/abc-123/gateways
 
 ### 7.4 Supported Providers Grid HTML
 
-Fetched from the **public** providers API ([Section 6.5](#65-get-apiappsproviders)).  
-Wrap in a visibility container that is hidden when the merchant is not yet connected:
+Fetched from the **public** providers API ([Section 6.5](#65-get-apiappsproviders)).
+
+Always render this section. Wrap it in `.ph-connected-only` only if your platform needs JS-driven visibility toggling based on whether credentials are saved (see [Section 7.7](#77-admin-js--setupbuttonjs)).
 
 ```html
-<div class="ph-connected-only">   <!-- hidden by JS until license_id is set -->
-    <div class="ph-providers-card">
-        <div class="ph-providers-grid">
+<!--
+  ph-providers-card   → the outer card (border, padding, max-width)
+  ph-providers-grid   → 5-column CSS grid of provider icons
+  ph-provider-item    → each cell (flex centering, min-height)
+  ph-provider-art     → the <img> (constrained height, object-fit: contain)
+-->
+<div class="ph-providers-card">
+    <div class="ph-providers-grid">
 
-            <!-- foreach $provider -->
-            <div class="ph-provider-item" title="{providerName}">
-                <img
-                    src="{iconLight}"
-                    data-light-src="{iconUri1}"
-                    data-dark-src="{iconUri2}"
-                    data-fallback-src="{iconUri2 or iconUri1}"
-                    class="ph-provider-art"
-                    alt="{providerName}"
-                    loading="eager"
-                    decoding="async"
-                    onerror="if(this.dataset.fallbackSrc&&this.dataset.fallbackSrc!==this.src){this.src=this.dataset.fallbackSrc;this.dataset.fallbackSrc='';}"
-                >
-            </div>
-
+        <!-- foreach $provider in API response -->
+        <div class="ph-provider-item" title="{providerName}">
+            <img
+                src="{iconUri1}"
+                data-light-src="{iconUri1}"
+                data-dark-src="{iconUri2}"
+                data-fallback-src="{iconUri2 if set, else iconUri1}"
+                class="ph-provider-art"
+                alt="{providerName}"
+                loading="eager"
+                decoding="async"
+                onerror="if(this.dataset.fallbackSrc&&this.dataset.fallbackSrc!==this.src){this.src=this.dataset.fallbackSrc;this.dataset.fallbackSrc='';}"
+            >
         </div>
+        <!-- end foreach -->
+
     </div>
 </div>
 ```
 
-- Default `src` = `iconUri1` (coloured, light background)
-- JS swaps to `iconUri2` in dark mode
-- `onerror` falls back to `iconUri2` if `iconUri1` fails to load
-- SVG icons should be inlined as `data:image/svg+xml;base64,...` to avoid CORS issues
+**Icon field mapping:**
+
+| Field | Use |
+|-------|-----|
+| `iconUri1` | Coloured icon — default `src`, used on **light backgrounds** |
+| `iconUri2` | White/mono icon — used on **dark backgrounds** (JS swaps `src` at runtime) |
+
+> Only render items where at least one of `iconUri1` / `iconUri2` is a non-empty string.
+
+#### SVG MIME type caveat
+
+Some CDN providers (including Azure Blob Storage) serve `.svg` files with `Content-Type: application/octet-stream`. Browsers refuse to render SVGs via `<img>` with this MIME type, leaving the image broken even though the URL returns HTTP 200.
+
+**Fix** (included in the JS in [Section 7.7](#77-admin-js--setupbuttonjs)): the `fixSvgImages()` function fetches each `.svg` URL via the Fetch API (CORS must be open on the CDN — verify `Access-Control-Allow-Origin: *`), wraps the response text in a `Blob` with `type: 'image/svg+xml'`, and replaces the broken `src` with the resulting object URL.
 
 ---
 
 ### 7.5 Admin CSS — setupbutton.css
 
-Full stylesheet for the connect card and admin UI elements.
+Full stylesheet for the connect card, logo switching, gateway cards layout, and control-group alignment. Host as a separate CSS file loaded via your platform's asset manager.
 
 ```css
-/* ── Logo ── */
-.ph-logo-wrap { flex-shrink: 0; line-height: 0; }
-.ph-logo { height: 40px; }
-.ph-logo-dark  { display: none; }
-.ph-logo-light { display: block; }
-
-/* ── Connect card — disconnected state ── */
-.ph-card-disconnected {
+/* ═══════════════════════════════════════════════════════
+   Gateway apps grid (Connected state — Sandbox + Live)
+   ═══════════════════════════════════════════════════════ */
+.ph-gateway-apps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 24px;
+    justify-content: flex-start;
     max-width: 720px;
-    border: 1px solid #000;
-    box-shadow: none;
-    border-radius: 8px;
-    overflow: hidden;
+    margin-bottom: 24px;
 }
+
+.ph-gateway-card {
+    flex: 1 1 320px;
+    min-width: 320px;
+    max-width: 350px;
+    background: #fff;
+    border: 1.5px solid #d1d5db;
+    border-radius: 12px;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.04);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    height: 220px;
+    transition: box-shadow 0.2s, border-color 0.2s;
+}
+.ph-gateway-card--ready        { border-color: #22c55e; }
+.ph-gateway-card--incomplete   { border-color: #f59e0b; }
+.ph-gateway-card--disconnected { border-color: #d1d5db; }
+
+.ph-gateway-card__body {
+    padding: 24px 20px 20px;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+}
+
+/* ═══════════════════════════════════════════════════════
+   Logo — dual light/dark image switch (CSS-only, no JS)
+   ═══════════════════════════════════════════════════════ */
+.ph-logo-wrap { flex-shrink: 0; line-height: 0; }
+
+.ph-logo {
+    height: 40px;
+    width: auto;
+    max-width: 100%;
+    object-fit: contain;
+}
+
+/* Default: light theme */
+.ph-logo--on-dark  { display: none; }
+.ph-logo--on-light { display: block; }
+
+/* OS-level dark preference */
+@media (prefers-color-scheme: dark) {
+    .ph-logo--on-light { display: none !important; }
+    .ph-logo--on-dark  { display: block !important; }
+}
+
+/* Bootstrap 5 / admin theme explicit dark */
+[data-bs-theme="dark"] .ph-logo--on-light { display: none !important; }
+[data-bs-theme="dark"] .ph-logo--on-dark  { display: block !important; }
+
+/* Joomla Atum */
+.joomla-color-scheme-dark .ph-logo--on-light { display: none !important; }
+.joomla-color-scheme-dark .ph-logo--on-dark  { display: block !important; }
+
+/* ══ Add your platform's dark-mode class here: ══════════
+   e.g. .your-dark-class .ph-logo--on-light { display: none !important; }
+        .your-dark-class .ph-logo--on-dark  { display: block !important; }
+   ═══════════════════════════════════════════════════════ */
+
+/* ═══════════════════════════════════════════════════════
+   Disconnected (not yet connected) card
+   ═══════════════════════════════════════════════════════ */
+.ph-card-disconnected {
+    width: 100%;
+    max-width: 720px;
+    /*
+     * Use !important here — many admin themes (e.g. Joomla Atum, Bootstrap 4 admin)
+     * set --card-border-color: transparent or override border via .card rules,
+     * which silently hides the border without !important.
+     */
+    border: 1px solid #000 !important;
+    box-shadow: none !important;
+}
+
 .ph-card-disconnected-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
-    padding: 14px 18px;
+    row-gap: 0.75rem;
     background: linear-gradient(180deg, #f7f8fa 0%, #eef2f6 100%);
     border-bottom: 1px solid #e3e8ee;
-    font-weight: 600;
 }
-.ph-card-disconnected-title { color: #14213d; }
-.ph-card-disconnected-body  { background: #ffffff; padding: 16px 18px; }
 
-/* ── Connect card — connected state ── */
+.ph-card-disconnected-title {
+    flex: 1 1 220px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: #14213d;
+}
+
+.ph-card-disconnected-body { background: #ffffff; }
+
+/* ═══════════════════════════════════════════════════════
+   Connected card
+   ═══════════════════════════════════════════════════════ */
 .ph-card-connected {
     border: 1px solid #000;
     box-shadow: none;
@@ -839,7 +966,33 @@ Full stylesheet for the connect card and admin UI elements.
 }
 .ph-card-connected-title { color: #1d4ed8; }
 
-/* ── Log path ── */
+/* ═══════════════════════════════════════════════════════
+   Control group alignment (Joomla-specific layout helper)
+   — remove or adapt if your platform uses different row wrappers
+   ═══════════════════════════════════════════════════════ */
+.ph-paymenthood-control-group {
+    width: 100%;
+    max-width: 980px;
+}
+.ph-paymenthood-setup-control-group {
+    padding-left: var(--ph-paymenthood-label-offset, 220px);
+    box-sizing: border-box;
+}
+.ph-paymenthood-control-group .controls,
+.ph-paymenthood-control-group .control-field {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 720px;
+}
+.ph-paymenthood-control-group .card,
+.ph-paymenthood-control-group .ph-providers-card {
+    width: 100%;
+    max-width: 720px;
+}
+
+/* ═══════════════════════════════════════════════════════
+   Log viewer
+   ═══════════════════════════════════════════════════════ */
 .ph-log-path {
     margin: 0;
     font-family: monospace;
@@ -848,73 +1001,68 @@ Full stylesheet for the connect card and admin UI elements.
     overflow-wrap: anywhere;
 }
 
-/* ── Provider icon visibility ── */
-.ph-provider-light { display: block; }
-.ph-provider-dark  { display: none; }
-
-/* ── Dark mode ── */
+/* ═══════════════════════════════════════════════════════
+   Dark-mode overrides
+   ═══════════════════════════════════════════════════════ */
 @media (prefers-color-scheme: dark) {
-    .ph-logo-light { display: none !important; }
-    .ph-logo-dark  { display: block !important; }
-
     .ph-card-disconnected-header {
         background: linear-gradient(180deg, #1e293b 0%, #111827 100%);
         border-bottom-color: #334155;
     }
-    .ph-card-connected { border-color: #1d4ed8; }
-    .ph-card-connected-header {
+    .ph-card-disconnected-title { color: #e5e7eb; }
+    .ph-card-disconnected-body  { background: #0f172a; }
+    .ph-card-connected          { border-color: #1d4ed8; }
+    .ph-card-connected-header   {
         background: linear-gradient(180deg, #172554 0%, #1e3a8a 100%);
         border-bottom-color: #2563eb;
     }
     .ph-card-connected-title    { color: #dbeafe; }
-    .ph-card-disconnected-title { color: #e5e7eb; }
-    .ph-card-disconnected-body  { background: #0f172a; }
-    .ph-provider-light { display: none !important; }
-    .ph-provider-dark  { display: block !important; }
 }
 
-/* Bootstrap 5 / explicit dark class */
-[data-bs-theme="dark"] .ph-logo-light,
-.dark-theme .ph-logo-light { display: none !important; }
-
-[data-bs-theme="dark"] .ph-logo-dark,
-.dark-theme .ph-logo-dark  { display: block !important; }
-
 [data-bs-theme="dark"] .ph-card-disconnected-header,
-.dark-theme .ph-card-disconnected-header {
+.joomla-color-scheme-dark .ph-card-disconnected-header {
     background: linear-gradient(180deg, #1e293b 0%, #111827 100%);
     border-bottom-color: #334155;
 }
+[data-bs-theme="dark"] .ph-card-disconnected-title,
+.joomla-color-scheme-dark .ph-card-disconnected-title { color: #e5e7eb; }
+[data-bs-theme="dark"] .ph-card-disconnected-body,
+.joomla-color-scheme-dark .ph-card-disconnected-body  { background: #0f172a; }
 [data-bs-theme="dark"] .ph-card-connected,
-.dark-theme .ph-card-connected { border-color: #1d4ed8; }
-
+.joomla-color-scheme-dark .ph-card-connected          { border-color: #1d4ed8; }
 [data-bs-theme="dark"] .ph-card-connected-header,
-.dark-theme .ph-card-connected-header {
+.joomla-color-scheme-dark .ph-card-connected-header   {
     background: linear-gradient(180deg, #172554 0%, #1e3a8a 100%);
     border-bottom-color: #2563eb;
 }
 [data-bs-theme="dark"] .ph-card-connected-title,
-.dark-theme .ph-card-connected-title { color: #dbeafe; }
+.joomla-color-scheme-dark .ph-card-connected-title    { color: #dbeafe; }
 
-[data-bs-theme="dark"] .ph-card-disconnected-title,
-.dark-theme .ph-card-disconnected-title { color: #e5e7eb; }
-
-[data-bs-theme="dark"] .ph-card-disconnected-body,
-.dark-theme .ph-card-disconnected-body { background: #0f172a; }
-
-[data-bs-theme="dark"] .ph-provider-light,
-.dark-theme .ph-provider-light { display: none !important; }
-
-[data-bs-theme="dark"] .ph-provider-dark,
-.dark-theme .ph-provider-dark  { display: block !important; }
+/* ═══════════════════════════════════════════════════════
+   Responsive
+   ═══════════════════════════════════════════════════════ */
+@media (max-width: 900px) {
+    .ph-gateway-apps  { flex-direction: column; gap: 16px; }
+    .ph-gateway-card  { max-width: 100%; min-width: 0; }
+}
+@media (max-width: 767px) {
+    .ph-paymenthood-setup-control-group { padding-left: 0; }
+    .ph-card-disconnected-header        { align-items: flex-start; }
+}
 ```
 
 ---
 
 ### 7.6 Admin CSS — providers.css
 
+Covers the Sandbox/Live gateway cards (connected state) and the Supported Gateways providers grid.
+
+> **Key differences from `setupbutton.css`**: this file owns the detailed card styling (gradients, accent bar, status pill). `setupbutton.css` owns the top-level layout wrappers (`ph-gateway-apps`, `ph-card-disconnected`, logo).
+
 ```css
-/* ── Gateway apps grid (2 columns) ── */
+/* ══════════════════════════════════════════════════
+   Gateway apps wrapper — 2 columns
+   ══════════════════════════════════════════════════ */
 .ph-gateway-apps {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -923,134 +1071,216 @@ Full stylesheet for the connect card and admin UI elements.
     max-width: 720px;
 }
 
-/* ── Individual gateway card ── */
+/* ══════════════════════════════════════════════════
+   Sandbox / Live gateway card
+   ══════════════════════════════════════════════════ */
 .ph-gateway-card {
     position: relative;
     display: flex;
     overflow: hidden;
-    border: 1px solid #000;
-    border-radius: 10px;
-    background: #ffffff;
+    min-height: 220px;
+    border: 1px solid #e2e8f0;
+    border-radius: 18px;
+    background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
+    box-shadow: 0 18px 34px rgba(15, 23, 42, 0.08);
+    transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+.ph-gateway-card::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(circle at top right, rgba(255,255,255,0.9), transparent 42%);
+}
+.ph-gateway-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 22px 42px rgba(15, 23, 42, 0.12);
 }
 
 /* Left accent bar */
-.ph-gateway-card__accent { width: 6px; flex: 0 0 6px; }
+.ph-gateway-card__accent  { width: 8px; flex: 0 0 8px; }
 .ph-gateway-card--sandbox .ph-gateway-card__accent { background: #f59e0b; }
 .ph-gateway-card--live    .ph-gateway-card__accent { background: #16a34a; }
 
+/* State-specific card background/border */
+.ph-gateway-card--sandbox     { border-color: #fcd34d; background: linear-gradient(180deg, #fffdf5 0%, #fff7df 100%); }
+.ph-gateway-card--live        { border-color: #86efac; background: linear-gradient(180deg, #f8fffb 0%, #ebfff3 100%); }
+.ph-gateway-card--ready       { box-shadow: 0 18px 38px rgba(22, 163, 74, 0.14); }
+.ph-gateway-card--incomplete  { box-shadow: 0 18px 38px rgba(245, 158, 11, 0.14); }
+.ph-gateway-card--disconnected{ box-shadow: 0 14px 26px rgba(100, 116, 139, 0.12); }
+
 .ph-gateway-card__body {
     flex: 1 1 auto;
-    padding: 1rem 1.1rem;
+    position: relative;
+    z-index: 1;
+    padding: 1.1rem 1.15rem 1.15rem;
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 0.9rem;
 }
-
 .ph-gateway-card__head {
     display: flex;
-    align-items: center;
-    gap: 0.7rem;
+    align-items: flex-start;
+    gap: 0.8rem;
 }
-
 .ph-gateway-card__icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
-    border-radius: 8px;
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
     flex-shrink: 0;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.65);
 }
-.ph-gateway-card__icon svg { width: 20px; height: 20px; }
-.ph-gateway-card--sandbox .ph-gateway-card__icon { background: #fef3c7; color: #b45309; }
-.ph-gateway-card--live    .ph-gateway-card__icon { background: #dcfce7; color: #15803d; }
+.ph-gateway-card__icon svg { width: 22px; height: 22px; }
+.ph-gateway-card--sandbox .ph-gateway-card__icon { background: linear-gradient(180deg, #fde68a 0%, #fcd34d 100%); color: #92400e; }
+.ph-gateway-card--live    .ph-gateway-card__icon { background: linear-gradient(180deg, #bbf7d0 0%, #86efac 100%); color: #166534; }
 
+.ph-gateway-card__title-wrap { min-width: 0; }
 .ph-gateway-card__title    { font-size: 1rem; font-weight: 700; color: #0f172a; line-height: 1.2; }
-.ph-gateway-card__subtitle { margin-top: 2px; font-size: 0.75rem; color: #64748b; line-height: 1.3; }
+.ph-gateway-card__subtitle { margin-top: 0.2rem; font-size: 0.78rem; color: #475569; line-height: 1.45; }
 
 .ph-gateway-card__status {
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    font-size: 0.8rem;
-    color: #475569;
+    min-height: 42px;
+    padding: 0.65rem 0.8rem;
+    border-radius: 12px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: rgba(255, 255, 255, 0.72);
+    font-size: 0.82rem;
+    color: #334155;
+}
+.ph-gateway-card--ready       .ph-gateway-card__status { border-color: rgba(34,197,94,0.28);   background: rgba(240,253,244,0.95); }
+.ph-gateway-card--incomplete  .ph-gateway-card__status { border-color: rgba(245,158,11,0.3);   background: rgba(255,251,235,0.95); }
+.ph-gateway-card--disconnected.ph-gateway-card__status { border-color: rgba(148,163,184,0.22); background: rgba(248,250,252,0.95); }
+
+.ph-gateway-card__dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; box-shadow: 0 0 0 3px rgba(148,163,184,0.18); }
+.ph-gateway-card--ready       .ph-gateway-card__dot { background: #16a34a; box-shadow: 0 0 0 3px rgba(22,163,74,0.18); }
+.ph-gateway-card--incomplete  .ph-gateway-card__dot { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245,158,11,0.18); }
+
+.ph-gateway-card__action {
+    align-self: flex-start;
+    margin-top: auto;
+    border-radius: 999px;
+    padding-inline: 0.95rem;
+    font-weight: 700;
+    box-shadow: none;
 }
 
-/* Status dot */
-.ph-gateway-card__dot {
-    width: 8px; height: 8px;
-    border-radius: 50%;
-    background: #94a3b8;
-    box-shadow: 0 0 0 3px rgba(148,163,184,.18);
-}
-.ph-gateway-card--ready        .ph-gateway-card__dot { background: #16a34a; box-shadow: 0 0 0 3px rgba(22,163,74,.18); }
-.ph-gateway-card--incomplete   .ph-gateway-card__dot { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245,158,11,.18); }
-.ph-gateway-card--disconnected .ph-gateway-card__dot { background: #94a3b8; }
-
-.ph-gateway-card__action { align-self: flex-start; font-weight: 600; }
-
-/* ── Providers card ── */
+/* ══════════════════════════════════════════════════
+   Supported Gateways — providers card + grid
+   ══════════════════════════════════════════════════ */
 .ph-providers-card {
     width: 100%;
     max-width: 720px;
-    overflow: hidden;
-    border: 1px solid #000;
-    box-shadow: none;
-    background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    border-radius: 14px;
+    padding: 1rem 1.1rem;
+    box-sizing: border-box;
+    background: #ffffff;
+    margin-bottom: 1rem;
 }
-.ph-providers-card-body { padding: 0.85rem 1rem; }
 
-/* 4-column icon grid, max 4 rows visible before scroll */
+/*
+ * The grid uses !important on grid-template-columns because Bootstrap's
+ * .row/.col classes and some admin themes set competing flex/grid rules.
+ * JS (syncProviderGrid) also applies inline style for responsive column counts.
+ */
 .ph-providers-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 0.85rem 1rem;
-    max-height: calc((42px + 0.6rem) * 4 + 0.85rem * 3);
-    overflow-y: auto;
-    padding-right: 0.25rem;
+    display: grid !important;
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+    grid-auto-rows: minmax(48px, auto);
+    gap: 0.5rem;
+    width: 100%;
+    padding-right: 0.15rem;
 }
 
 .ph-provider-item {
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 42px;
-    padding: 0.3rem;
+    min-height: 48px;
+    min-width: 0;
+    width: 100%;
+    padding: 0.4rem;
+    box-sizing: border-box;
 }
+
 .ph-provider-art {
     max-width: 100%;
-    max-height: 28px;
+    max-height: 30px;
     object-fit: contain;
 }
-.ph-providers-empty { margin: 0; color: #64748b; }
 
-/* Dark mode overrides */
-[data-bs-theme="dark"] .ph-providers-card,
-.dark-theme .ph-providers-card { border-color: #1d4ed8; background: #0f172a; }
+.ph-providers-empty { margin: 0; color: #6b7280; }
 
+/* ══════════════════════════════════════════════════
+   Dark mode — gateway cards
+   ══════════════════════════════════════════════════ */
 [data-bs-theme="dark"] .ph-gateway-card,
-.dark-theme .ph-gateway-card { border-color: #1d4ed8; background: #0f172a; }
-
+.joomla-color-scheme-dark .ph-gateway-card {
+    border-color: rgba(148, 163, 184, 0.2);
+    background: linear-gradient(180deg, #111827 0%, #0f172a 100%);
+    box-shadow: 0 18px 38px rgba(0, 0, 0, 0.34);
+}
+[data-bs-theme="dark"] .ph-gateway-card::after,
+.joomla-color-scheme-dark .ph-gateway-card::after {
+    background: radial-gradient(circle at top right, rgba(255,255,255,0.06), transparent 42%);
+}
+[data-bs-theme="dark"] .ph-gateway-card--sandbox,
+.joomla-color-scheme-dark .ph-gateway-card--sandbox {
+    border-color: rgba(245, 158, 11, 0.34);
+    background: linear-gradient(180deg, #1f2937 0%, #1b2432 100%);
+}
+[data-bs-theme="dark"] .ph-gateway-card--live,
+.joomla-color-scheme-dark .ph-gateway-card--live {
+    border-color: rgba(34, 197, 94, 0.3);
+    background: linear-gradient(180deg, #10231a 0%, #0f172a 100%);
+}
 [data-bs-theme="dark"] .ph-gateway-card__title,
-.dark-theme .ph-gateway-card__title { color: #e5e7eb; }
-
+.joomla-color-scheme-dark .ph-gateway-card__title { color: #f8fafc; }
 [data-bs-theme="dark"] .ph-gateway-card__subtitle,
 [data-bs-theme="dark"] .ph-gateway-card__status,
-.dark-theme .ph-gateway-card__subtitle,
-.dark-theme .ph-gateway-card__status { color: #94a3b8; }
-
+.joomla-color-scheme-dark .ph-gateway-card__subtitle,
+.joomla-color-scheme-dark .ph-gateway-card__status { color: #cbd5e1; }
+[data-bs-theme="dark"] .ph-gateway-card__status,
+.joomla-color-scheme-dark .ph-gateway-card__status {
+    background: rgba(15, 23, 42, 0.72);
+    border-color: rgba(148, 163, 184, 0.16);
+}
 [data-bs-theme="dark"] .ph-gateway-card--sandbox .ph-gateway-card__icon,
-.dark-theme .ph-gateway-card--sandbox .ph-gateway-card__icon {
-    background: rgba(245,158,11,.18); color: #fbbf24;
+.joomla-color-scheme-dark .ph-gateway-card--sandbox .ph-gateway-card__icon {
+    background: linear-gradient(180deg, rgba(245,158,11,0.3) 0%, rgba(180,83,9,0.6) 100%);
+    color: #fde68a;
 }
 [data-bs-theme="dark"] .ph-gateway-card--live .ph-gateway-card__icon,
-.dark-theme .ph-gateway-card--live .ph-gateway-card__icon {
-    background: rgba(22,163,74,.2); color: #4ade80;
+.joomla-color-scheme-dark .ph-gateway-card--live .ph-gateway-card__icon {
+    background: linear-gradient(180deg, rgba(22,163,74,0.32) 0%, rgba(21,128,61,0.62) 100%);
+    color: #bbf7d0;
 }
 
-/* Responsive */
+/* Dark mode — providers card */
+[data-bs-theme="dark"] .ph-providers-card,
+.joomla-color-scheme-dark .ph-providers-card {
+    background: #1e293b;
+    border-color: rgba(148, 163, 184, 0.2);
+}
+
+/* ══════════════════════════════════════════════════
+   Responsive
+   ══════════════════════════════════════════════════ */
 @media (max-width: 991px) {
     .ph-gateway-apps { grid-template-columns: 1fr; }
+}
+@media (max-width: 767px) {
+    .ph-providers-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+}
+@media (max-width: 480px) {
+    .ph-providers-card  { padding: 1rem; }
+    .ph-providers-grid  { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
 }
 ```
 
@@ -1058,82 +1288,306 @@ Full stylesheet for the connect card and admin UI elements.
 
 ### 7.7 Admin JS — setupbutton.js
 
-Runs on page load. Handles three concerns:
+Handles four concerns: dark-mode image swap, responsive grid sync, connected-only visibility, and SVG MIME type fix.
 
 ```javascript
 document.addEventListener('DOMContentLoaded', function () {
 
-    // ── 1. Dark-mode provider image swap ──────────────────────────
+    // ── Inputs used for connected-only visibility (Joomla naming convention) ──
+    var licenseInput = document.querySelector('input[name="jform[params][license_id]"]');
+    var sandboxInput = document.querySelector('input[name="jform[params][sandbox]"]');
+    // Adapt the selectors above to your platform's field name convention, e.g.:
+    // var licenseInput = document.querySelector('[name="settings[license_id]"]');
 
+    // ── 1. Dark-mode detection ─────────────────────────────────────────────────
     var isDarkTheme = function () {
         var root = document.documentElement;
         if (root.getAttribute('data-bs-theme') === 'dark'
-            || document.body.classList.contains('dark-theme')) {
+            || document.body.classList.contains('joomla-color-scheme-dark')) {
             return true;
         }
+        // Add your platform's dark-mode class check here, e.g.:
+        // || document.body.classList.contains('dark-theme')
         return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
     };
 
+    // ── 2. Provider image theme switch ────────────────────────────────────────
+    //    Reads data-light-src / data-dark-src and sets src + fallback accordingly.
     var initProviderImages = function () {
         var useDark = isDarkTheme();
-        document.querySelectorAll('.ph-provider-art').forEach(function (img) {
-            var lightSrc  = img.dataset.lightSrc || '';
-            var darkSrc   = img.dataset.darkSrc  || '';
-            var preferred = useDark ? (darkSrc  || lightSrc) : (lightSrc || darkSrc);
-            var fallback  = useDark ? (lightSrc || '')       : (darkSrc  || '');
 
-            if (preferred) {
-                img.dataset.fallbackSrc = fallback;
-                if (img.getAttribute('src') !== preferred) {
-                    img.setAttribute('src', preferred);
+        document.querySelectorAll('.ph-provider-art').forEach(function (image) {
+            var lightSrc = image.dataset.lightSrc || '';
+            var darkSrc  = image.dataset.darkSrc  || '';
+            var preferredSrc = useDark ? (darkSrc  || lightSrc) : (lightSrc || darkSrc);
+            var fallbackSrc  = useDark ? (lightSrc || '')       : (darkSrc  || '');
+
+            if (preferredSrc) {
+                image.style.display = '';
+                var item = image.closest('.ph-provider-item');
+                if (item) { item.style.display = ''; }
+
+                image.dataset.fallbackSrc = fallbackSrc;
+
+                if (image.getAttribute('src') !== preferredSrc) {
+                    image.setAttribute('src', preferredSrc);
                 }
             }
         });
     };
 
-    initProviderImages();
+    // ── 3. Responsive grid column sync ────────────────────────────────────────
+    //    JS override is needed because Bootstrap grid classes and admin theme
+    //    CSS can compete with the CSS !important rules in providers.css.
+    var syncProviderGrid = function () {
+        document.querySelectorAll('.ph-providers-grid').forEach(function (grid) {
+            var width = grid.clientWidth;
+            var columns = 5;
 
-    // ── 2. Show/hide "connected-only" sections based on license_id ─
-    // Adapt the selector to match your platform's field naming convention.
-    var licenseInput = document.querySelector('[name="settings[license_id]"]')
-                    || document.querySelector('[name="jform[params][license_id]"]')
-                    || document.querySelector('[name="license_id"]');
+            if (width <= 420)      { columns = 2; }
+            else if (width <= 560) { columns = 3; }
+            else if (width <= 660) { columns = 4; }
 
-    if (!licenseInput) { return; }
+            grid.style.display = 'grid';
+            grid.style.gridTemplateColumns = 'repeat(' + columns + ', minmax(0, 1fr))';
+            grid.style.gridAutoRows = 'minmax(48px, auto)';
+            grid.style.gap = '0.5rem';
 
-    var connectedRows = [];
-    document.querySelectorAll('.ph-connected-only').forEach(function (el) {
-        var row = el.closest('.form-group, .control-group, .mb-3, fieldset');
-        if (row) { connectedRows.push(row); }
-        else     { connectedRows.push(el); }
-    });
-
-    var syncVisibility = function () {
-        var connected = licenseInput.value.trim() !== '';
-        connectedRows.forEach(function (row) {
-            row.style.display = connected ? '' : 'none';
+            grid.querySelectorAll('.ph-provider-item').forEach(function (item) {
+                item.style.width   = '100%';
+                item.style.maxWidth = 'none';
+                item.style.minWidth = '0';
+                item.style.flex    = 'none';
+            });
         });
     };
 
+    // ── 4. SVG MIME type fix ───────────────────────────────────────────────────
+    //    Problem: some CDNs (e.g. Azure Blob Storage) serve .svg files with
+    //    Content-Type: application/octet-stream. Browsers refuse to render SVGs
+    //    in <img> tags with the wrong MIME type, leaving images broken.
+    //    Fix: fetch the SVG text, re-wrap in a Blob with image/svg+xml, use object URL.
+    //    CORS must be open on the CDN (Access-Control-Allow-Origin: *).
+    var svgBlobCache = {};   // src URL → blob: URL, to avoid re-fetching
+
+    var fixSvgImages = function () {
+        if (!window.fetch || !window.Blob || !window.URL || !URL.createObjectURL) { return; }
+
+        document.querySelectorAll('.ph-provider-art').forEach(function (img) {
+            var src = img.getAttribute('src') || '';
+
+            // Skip blob/data URLs (already fixed or inline)
+            if (!src || src.slice(0, 5) === 'blob:' || src.slice(0, 5) === 'data:') { return; }
+
+            // Only process URLs that end in .svg
+            var base = src.split('?')[0].toLowerCase();
+            if (base.slice(-4) !== '.svg') { return; }
+
+            // Serve from cache if already fetched
+            if (svgBlobCache[src]) {
+                img.src = svgBlobCache[src];
+                return;
+            }
+
+            fetch(src, { mode: 'cors', credentials: 'omit' })
+                .then(function (r) {
+                    // If server already returns correct SVG MIME type, skip
+                    var ct = (r.headers.get('content-type') || '').toLowerCase();
+                    if (ct.indexOf('svg') !== -1) { return null; }
+                    return r.text();
+                })
+                .then(function (text) {
+                    if (!text) { return; }
+                    var blob = new Blob([text], { type: 'image/svg+xml' });
+                    var url  = URL.createObjectURL(blob);
+                    svgBlobCache[src] = url;
+                    if (img.getAttribute('src') === src) {
+                        img.removeAttribute('onerror');   // no longer needed
+                        img.src = url;
+                    }
+                })
+                .catch(function () {});
+        });
+    };
+
+    // ── 5. Control-group label offset (Joomla layout helper) ─────────────────
+    //    Adds CSS variable and classes so cards align with label column width.
+    //    Remove this block if your platform doesn't use a two-column form layout.
+    var initCardRows = function () {
+        var label = document.querySelector('input[name="jform[params][sandbox]"]');
+        var labelRow = label ? label.closest('.control-group') : null;
+        var labelColumn = labelRow ? labelRow.querySelector('.control-label') : null;
+
+        if (labelColumn) {
+            document.documentElement.style.setProperty(
+                '--ph-paymenthood-label-offset', labelColumn.offsetWidth + 'px'
+            );
+        }
+
+        document.querySelectorAll(
+            '.ph-card-connected, .ph-card-disconnected, .ph-providers-card, .ph-log-card'
+        ).forEach(function (card) {
+            var row = card.closest('.control-group');
+            if (!row) { return; }
+            row.classList.add('ph-paymenthood-control-group');
+            if (!row.querySelector('.control-label label')
+                && !card.classList.contains('ph-providers-card')
+                && !card.classList.contains('ph-log-card')
+                && (card.classList.contains('ph-card-connected') || card.classList.contains('ph-card-disconnected'))) {
+                row.classList.add('ph-paymenthood-setup-control-group');
+            }
+        });
+
+        [
+            'sandbox', 'setup_button', 'providers_overview',
+            'order_status_success', 'order_status_pending',
+            'order_status_failed', 'order_status_cancelled', 'log_viewer'
+        ].forEach(function (fieldName) {
+            var field = document.querySelector('[name="jform[params][' + fieldName + ']"]');
+            var row = field ? field.closest('.control-group') : null;
+            if (row) { row.classList.add('ph-paymenthood-control-group'); }
+        });
+    };
+
+    // ── 6. Connected-only visibility sync ─────────────────────────────────────
+    //    Elements with class ph-connected-only (and their closest form row)
+    //    are hidden until license_id has a value.
+    var connectedRows = [];
+
+    document.querySelectorAll('.ph-connected-only').forEach(function (element) {
+        var row = element.closest('.control-group, .control-wrapper, .mb-3, .field-spacer, .form-group')
+                || element.closest('fieldset, .controls, .control-field');
+        if (row) { connectedRows.push(row); }
+    });
+
+    var syncVisibility = function () {
+        var isConnected = licenseInput ? licenseInput.value.trim() !== '' : false;
+        connectedRows.forEach(function (row) {
+            row.style.display = isConnected ? '' : 'none';
+        });
+    };
+
+    // ── Boot ──────────────────────────────────────────────────────────────────
+    initCardRows();
+    initProviderImages();
+    fixSvgImages();
+    syncProviderGrid();
+
+    window.addEventListener('resize', syncProviderGrid);
+
+    if (window.ResizeObserver) {
+        document.querySelectorAll('.ph-providers-card').forEach(function (card) {
+            new ResizeObserver(syncProviderGrid).observe(card);
+        });
+    }
+
+    if (!licenseInput) { return; }
+
     syncVisibility();
 
-    // Watch for programmatic value changes (e.g., after OAuth callback saves the value)
     var observer = new MutationObserver(syncVisibility);
     observer.observe(licenseInput, { attributes: true, attributeFilter: ['value'] });
     licenseInput.addEventListener('change', syncVisibility);
-
-    // ── 3. Theme-change listener ───────────────────────────────────
-
-    if (window.matchMedia) {
-        window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', initProviderImages);
-    }
-
-    var themeObserver = new MutationObserver(initProviderImages);
-    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-bs-theme', 'class'] });
-    themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
-
 });
 ```
+
+---
+
+### 7.8 Porting to Other Platforms (j2Commerce, WooCommerce, etc.)
+
+The HTML/CSS/JS in sections 7.2–7.7 is designed to be platform-agnostic. The table below lists every place you need to adapt when integrating into a different CMS or framework.
+
+#### Checklist
+
+| Area | Joomla / PhocaCart | What to change for your platform |
+|------|-------------------|----------------------------------|
+| **Card wrapper classes** | `card`, `card-header`, `card-body` (Bootstrap 5) | Replace with your framework's equivalent, or drop them — all visual styling comes from `ph-*` classes |
+| **Button class** | `btn btn-primary` | Replace with your button class, or use a plain `<a>` element |
+| **Form field names** | `jform[params][license_id]`, `jform[params][sandbox]` | Change the `querySelector` selector in `setupbutton.js` to match your settings field names |
+| **Control-group row selector** | `.control-group` | Change `.closest()` calls in `initCardRows()` to match your form row wrapper class |
+| **Asset loading** | Joomla Web Asset Manager (`$wa->registerAndUseStyle(...)`) | Use your platform's style/script enqueue mechanism |
+| **URL helper** | `Uri::root(true)` (returns path only: `/joomla`) | Replace with your platform's equivalent that returns the site root path without an external hostname |
+| **Dark-mode class on `<body>` / `<html>`** | `joomla-color-scheme-dark` | Add your platform's dark-mode class in the CSS and in `isDarkTheme()` in the JS (see below) |
+| **Field name prefix** | `jform[params][...]` | j2Commerce uses `params[...]` or a different prefix — check your form field name in DevTools |
+
+#### Dark-mode CSS adaptation
+
+In `setupbutton.css` and `providers.css`, every dark-mode block follows this pattern:
+
+```css
+[data-bs-theme="dark"] .ph-some-element,
+.joomla-color-scheme-dark .ph-some-element {
+    /* dark styles */
+}
+```
+
+Add **one more selector per block** for your platform's class:
+
+```css
+[data-bs-theme="dark"] .ph-some-element,
+.joomla-color-scheme-dark .ph-some-element,
+.YOUR-DARK-CLASS .ph-some-element {       /* ← add this line */
+    /* dark styles */
+}
+```
+
+Common dark-mode class names by platform:
+
+| Platform | Dark-mode selector |
+|----------|--------------------|
+| Bootstrap 5 | `[data-bs-theme="dark"]` |
+| Joomla Atum | `.joomla-color-scheme-dark` |
+| j2Commerce / Joomla 4 | Check `<body>` class in DevTools when dark mode is active |
+| WordPress / WooCommerce | `body.dark-mode` or `[data-theme="dark"]` (theme-dependent) |
+| Custom | Inspect `<html>` and `<body>` attributes in browser DevTools |
+
+#### Dark-mode JS adaptation
+
+In `setupbutton.js`, the `isDarkTheme()` function:
+
+```javascript
+var isDarkTheme = function () {
+    var root = document.documentElement;
+    if (root.getAttribute('data-bs-theme') === 'dark'
+        || document.body.classList.contains('joomla-color-scheme-dark')
+        /* ↓ Add your platform's dark-mode class check here: */
+        || document.body.classList.contains('YOUR-DARK-CLASS')
+    ) {
+        return true;
+    }
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+};
+```
+
+#### !important on card borders
+
+Many admin themes (Joomla Atum, Bootstrap admin skins) override Bootstrap's `.card` border via CSS variables or direct rules, which silently makes borders transparent. The fix applied in `setupbutton.css` is:
+
+```css
+.ph-card-disconnected {
+    border: 1px solid #000 !important;  /* !important required */
+    box-shadow: none !important;
+}
+```
+
+Apply the same pattern to `.ph-providers-card` and `.ph-gateway-card` if your admin theme hides those borders too. Use browser DevTools to check which rule is winning.
+
+#### Grid !important
+
+`providers.css` uses `!important` on `grid-template-columns`:
+
+```css
+.ph-providers-grid {
+    display: grid !important;
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+}
+```
+
+This is necessary because Bootstrap's `.row` and `.col-*` classes, and some admin-specific flex rules, can override the grid if `!important` is absent.
+
+#### SVG MIME type (fixSvgImages)
+
+The `fixSvgImages()` function in `setupbutton.js` is **platform-independent** — it checks any `.ph-provider-art` image whose `src` ends in `.svg`, fetches it via the Fetch API, and re-hosts it with the correct MIME type as a blob URL. No server-side changes are needed. The only requirement is that the CDN hosting the provider icons has `Access-Control-Allow-Origin: *` (Paymenthood's CDN does).
 
 ---
 
@@ -1149,9 +1603,28 @@ Guard: if `appId` or `token` is missing (credentials not configured), **do not p
 
 ---
 
-### 8.2 Step 2 — Create hosted payment session
+### 8.2 Step 2 — Render the Payment Card (Deferred Payment Creation)
 
-In the payment rendering step, call the hosted-page API ([Section 6.6](#66-post-apiv1appsappidpaymentshosted-page)) with the order data.
+> **Critical architectural pattern:** The hosted payment session (`POST /payments/hosted-page`) is **not** created when the payment card is rendered. It is created only when the buyer actually clicks **"Continue to Pay"**. This avoids creating abandoned/expired sessions for buyers who leave the checkout page without paying.
+
+**Render-time (when building the payment card HTML):**
+1. Call `fetchCheckoutMethods(appId, token)` to get the provider list for icon tiles.
+2. Build the payment card HTML with the CTA button pointing to a **local AJAX endpoint** on your server — not to Paymenthood yet.
+3. Embed the order ID in the AJAX endpoint URL so it can be recovered even if the session expires.
+
+```
+CTA button href: /your-store/payment/pay?order_id={orderId}
+                  ^ local endpoint, NOT Paymenthood URL
+```
+
+**Click-time (when buyer clicks "Continue to Pay"):**
+1. Your local AJAX endpoint receives the request.
+2. Load fresh order data from the database (never use cached/session values).
+3. Call `POST /api/apps/{appId}/payments/hosted-page` with the order details.
+4. On success → `302 Location: {redirectUrl}` (redirect buyer to Paymenthood).
+5. On failure → handle sentinel values (see Section 11 for details).
+
+This two-step approach also solves the problem of page reloads: the payment session URL is only constructed when needed, so a reload of the card page does not create a duplicate session.
 
 **Language file note:** If your platform has separate admin/frontend language loading, explicitly load the payment plugin's language file for the frontend context before rendering any translated strings.
 
@@ -1161,22 +1634,107 @@ In the payment rendering step, call the hosted-page API ([Section 6.6](#66-post-
 $siteBase  = 'https://your-store.com/';
 
 // URL Paymenthood sends the buyer back to after payment
-$returnUrl = $siteBase . 'payment/return/paymenthood';
+// IMPORTANT: embed order_id in the return URL so the result page works
+// even when the PHP session has expired during a long payment flow.
+$returnUrl = $siteBase . 'payment/return/paymenthood?order_id=' . $orderId;
 
 // URL Paymenthood sends the buyer to when they cancel
 $cancelUrl = $siteBase . 'payment/cancel/paymenthood';
 
 // URL Paymenthood calls server-to-server on payment events
+// Embed payment method ID (pid) if your platform uses it to route webhooks
 $webhookUrl = $siteBase . 'payment/webhook/paymenthood?pid=' . $paymentMethodId;
 ```
 
+> **Session vs. URL order ID:** Always read `order_id` from the return URL query string first, and fall back to the session only if it's absent. Sessions expire during long payment flows and cause the result page to load without the order context.
+
 ---
 
-### 8.3 Step 3 — Render the Payment Card
+### 8.2a AJAX Pay Endpoint — Deferred Payment Creation
 
-Call `fetchCheckoutMethods(appId, token)` to get the provider list, then build the HTML card with the `redirectUrl` as the CTA `href`.
+This server-side endpoint is called when the buyer clicks "Continue to Pay". It creates the hosted payment session and redirects to Paymenthood.
 
-If `redirectUrl` is null (API error), render the button as disabled with an error state.
+**Endpoint URL pattern:**
+```
+GET /your-store/payment/pay?order_id={orderId}
+```
+
+**Implementation pseudocode:**
+```php
+function handleAjaxPay(): never
+{
+    $orderId = (int) ($_GET['order_id'] ?? 0);
+
+    if ($orderId < 1) {
+        http_response_code(400);
+        echo 'Missing order reference.';
+        exit;
+    }
+
+    // Load order data FRESH from DB — never from session
+    $order = loadOrderFromDb($orderId);
+    if (!$order) {
+        http_response_code(404);
+        echo 'Order not found.';
+        exit;
+    }
+
+    $creds  = getActiveCredentials();  // {app_id, token}
+    $amount = calculateOrderAmount($order);
+
+    if ($amount <= 0) {
+        http_response_code(400);
+        echo 'Order amount is zero.';
+        exit;
+    }
+
+    $returnUrl  = siteBase() . 'payment/return/paymenthood?order_id=' . $orderId;
+    $webhookUrl = siteBase() . 'payment/webhook/paymenthood?pid=' . $order->payment_method_id;
+
+    $redirectUrl = createHostedPayment(
+        $creds['app_id'],
+        $creds['token'],
+        $order,
+        $amount,
+        $order->currency_code,
+        $returnUrl,
+        $webhookUrl
+    );
+
+    // Handle sentinel values from createHostedPayment:
+    if ($redirectUrl === 'ALREADY_PAID') {
+        // Order captured in another tab — go straight to result page
+        header('Location: ' . siteBase() . 'payment/result?order_id=' . $orderId);
+        exit;
+    }
+
+    if ($redirectUrl === 'APP_INACTIVE') {
+        // License expired — show service unavailable card
+        header('Location: ' . siteBase() . 'payment/result?ph_error=inactive&order_id=' . $orderId);
+        exit;
+    }
+
+    if ($redirectUrl === null || $redirectUrl === '') {
+        // Unrecoverable error — send back to checkout with a warning message
+        setFlashMessage('Payment session could not be created. Please try again.', 'warning');
+        header('Location: ' . siteBase() . 'checkout');
+        exit;
+    }
+
+    // Redirect buyer to Paymenthood hosted payment page
+    header('Location: ' . $redirectUrl);
+    exit;
+}
+```
+
+**Sentinel values from `createHostedPayment`:**
+
+| Return value | Meaning | Action |
+|---|---|---|
+| Valid URL string | Hosted payment created successfully | `Location: {redirectUrl}` |
+| `'APP_INACTIVE'` | App license expired / deactivated | Redirect to result page with `?ph_error=inactive` |
+| `'ALREADY_PAID'` | Payment already captured for this order | Redirect to result page (show success card) |
+| `null` or `''` | Unrecoverable API failure | Redirect to checkout with warning message |
 
 ---
 
@@ -1791,7 +2349,14 @@ Content-Type: application/json
 ```php
 // 1. Read the Authorization header
 $authHeader = $_SERVER['HTTP_AUTHORIZATION']
-    ?? (function_exists('getallheaders') ? (getallheaders()['Authorization'] ?? '') : '');
+    ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION']
+    ?? '';
+
+// getallheaders() fallback for Apache mod_php which may not populate $_SERVER
+if ($authHeader === '' && function_exists('getallheaders')) {
+    $headers    = getallheaders();
+    $authHeader = (string) ($headers['Authorization'] ?? $headers['authorization'] ?? '');
+}
 
 $receivedToken = '';
 if (stripos($authHeader, 'Bearer ') === 0) {
@@ -1800,7 +2365,7 @@ if (stripos($authHeader, 'Bearer ') === 0) {
 
 // 2. Compare using constant-time comparison (prevents timing attacks)
 $storedSecret = $config['sandbox_webhook_secret']; // or live, based on mode
-if (!hash_equals($storedSecret, $receivedToken)) {
+if ($storedSecret === '' || !hash_equals($storedSecret, $receivedToken)) {
     http_response_code(401);
     exit;
 }
@@ -1813,11 +2378,34 @@ if (!is_array($data)) {
     exit;
 }
 
-// 4. Process (update order status)
-$paymentState = strtolower($data['paymentState'] ?? $data['status'] ?? '');
-$orderId      = (int) ($data['referenceId'] ?? $data['order_id'] ?? 0);
+// 4. Extract fields
+// Paymenthood wraps the payload under a "payment" key: {"payment":{...}}
+// Fall back to the top-level object for forward-compatibility.
+$payload       = isset($data['payment']) && is_array($data['payment']) ? $data['payment'] : $data;
+$orderId       = (int) ($payload['referenceId'] ?? $payload['order_id'] ?? 0);
+$phPaymentId   = (int) ($payload['paymentId'] ?? 0);
 
-// 5. Respond immediately
+// 5. IMPORTANT — Verify the payment state by calling the Paymenthood API directly.
+//    Do NOT trust the paymentState from the webhook body alone.
+//    Always re-fetch from the authoritative source to prevent spoofing/replay.
+$verifyUrl = PAYMENT_API_URL . "/api/apps/{$appId}/payments/referenceId:{$orderId}";
+$apiResponse = $httpClient->get($verifyUrl, [
+    'Accept'        => 'application/json',
+    'Authorization' => "Bearer {$token}",
+]);
+
+if ($apiResponse->code !== 200) {
+    http_response_code(502); // upstream not available
+    exit;
+}
+
+$apiData      = json_decode($apiResponse->body, true);
+$paymentState = strtolower($apiData['paymentState'] ?? '');
+
+// 6. Update order status (see syncPaymentStatus in Section 9.6)
+// terminalOnly=false for webhooks — all states are authoritative
+
+// 7. Respond immediately — Paymenthood expects HTTP 200 quickly
 http_response_code(200);
 echo json_encode(['received' => true]);
 ```
@@ -1826,44 +2414,183 @@ echo json_encode(['received' => true]);
 
 ### 9.4 Webhook Payload Schema
 
+Paymenthood wraps the payload under a `"payment"` key. Always handle both the wrapped and unwrapped forms:
+
 ```json
 {
-  "paymentId":    "pay-uuid",
-  "paymentState": "Completed",
-  "referenceId":  "ORDER-1234",
-  "order_id":     1234
+  "payment": {
+    "paymentId":    "pay-uuid",
+    "paymentState": "Completed",
+    "referenceId":  "ORDER-1234",
+    "order_id":     1234,
+    "transactionId": "txn-uuid"
+  }
 }
+```
+
+Extraction logic:
+```php
+// Handle both wrapped {"payment":{...}} and bare {...} bodies
+$payload       = isset($data['payment']) && is_array($data['payment']) ? $data['payment'] : $data;
+$orderId       = (int)    ($payload['referenceId'] ?? $payload['order_id'] ?? 0);
+$phPaymentId   = (int)    ($payload['paymentId']   ?? 0);
+$transactionId = (string) ($payload['transactionId'] ?? $payload['id'] ?? '');
 ```
 
 | Field | Notes |
 |-------|-------|
-| `paymentState` | Primary field — see status mapping below |
-| `status` | Legacy fallback if `paymentState` absent |
+| `paymentId` | Paymenthood's internal payment UUID (integer or string) |
+| `paymentState` | Use this as a hint only — **always re-verify via API** (see Section 9.3) |
 | `referenceId` | Your order ID (string) — primary |
-| `order_id` | Legacy fallback (integer) |
+| `order_id` | Legacy integer fallback if `referenceId` absent |
+| `transactionId` | Gateway-level transaction reference; store for records |
 
 ---
 
 ### 9.5 Order Status Mapping
 
+**Paymenthood payment states (all lowercase after normalisation):**
+
+| `paymentState` | Meaning | Maps to config param |
+|---|---|---|
+| `captured` | Payment authorised and captured — **the only true success state** | `order_status_success` |
+| `failed` | Payment declined or failed | `order_status_failed` |
+| `disputed` | Chargeback or fraud review opened | `order_status_disputed` |
+| `refunded` | Payment refunded | `order_status_refunded` |
+| anything else (`created`, `pending`, etc.) | Not yet resolved | `order_status_pending` |
+
+> **Important:** Only `captured` counts as a successful payment. Do not map `completed`, `success`, or `paid` as success — Paymenthood does not use those strings. The only string that unlocks a success order status is `captured`.
+
+**Terminal states** (states from which the payment will not change back to pending):
 ```
-paymentState (lowercase)              → your order status
-─────────────────────────────────────────────────────────
-"completed", "captured", "success",
-"paid"                                → SUCCESS / PAID
-"pending", "created"                  → PENDING
-anything else                         → FAILED
+captured, failed, disputed, refunded
 ```
+Any state not in this list is considered non-terminal. Only terminal states should be applied when using the return-page fallback (`terminalOnly=true`) to avoid downgrading an order the webhook already promoted.
 
 ```php
-$newStatus = match (strtolower($paymentState)) {
-    'completed', 'captured', 'success', 'paid' => $config['order_status_success'],
-    'pending', 'created'                        => $config['order_status_pending'],
-    default                                     => $config['order_status_failed'],
+// Exact match logic — paymentState must already be lowercased
+$newStatus = match ($paymentState) {
+    'captured'  => (int) $config['order_status_success'],   // default: 2 (Paid)
+    'failed'    => (int) $config['order_status_failed'],    // default: 3
+    'disputed'  => (int) $config['order_status_disputed'],  // default: 3
+    'refunded'  => (int) $config['order_status_refunded'],  // default: 3
+    default     => (int) $config['order_status_pending'],   // default: 1
 };
 ```
 
+**Active credential / mode selection used by both webhook and return-page:**
+```php
+$isSandbox = (int) $config['mode'] === 'sandbox';
+$appId  = $isSandbox ? $config['sandbox_app_id'] : $config['live_app_id'];
+$token  = $isSandbox ? $config['sandbox_token']  : $config['live_token'];
+$secret = $isSandbox ? $config['sandbox_webhook_secret'] : $config['live_webhook_secret'];
+```
+
 ---
+
+### 9.6 syncPaymentStatus — Shared Status Update Helper
+
+Both the **webhook handler** and the **return-page handler** (buyer returns from Paymenthood) must update the order status. Extract this shared logic into one function to avoid duplication and ensure consistent idempotency.
+
+**Function signature:**
+```php
+/**
+ * @param  int    $orderId       Your platform's order ID
+ * @param  string $paymentState  Lowercased Paymenthood state string (e.g. 'captured')
+ * @param  int    $phPaymentId   Paymenthood's internal payment ID (for metadata storage)
+ * @param  string $transactionId Gateway transaction reference string
+ * @param  string $trigger       Label for log messages, e.g. "Webhook" or "ReturnFallback"
+ * @param  bool   $terminalOnly  When true, skip non-terminal states entirely
+ * @return string                'changed' | 'skipped' | 'not_found'
+ */
+function syncPaymentStatus(
+    int    $orderId,
+    string $paymentState,
+    int    $phPaymentId,
+    string $transactionId,
+    string $trigger,
+    bool   $terminalOnly = false
+): string
+```
+
+**Full pseudocode implementation:**
+```php
+function syncPaymentStatus(...): string
+{
+    // 1. Skip non-terminal states when called from return-page fallback
+    $TERMINAL_STATES = ['captured', 'failed', 'disputed', 'refunded'];
+    if ($terminalOnly && !in_array($paymentState, $TERMINAL_STATES, true)) {
+        log("{$trigger}: skipped — non-terminal state '{$paymentState}' orderId={$orderId}");
+        return 'skipped';
+    }
+
+    // 2. Resolve the target platform status ID
+    $newStatus = match ($paymentState) {
+        'captured'  => config('order_status_success'),
+        'failed'    => config('order_status_failed'),
+        'disputed'  => config('order_status_disputed'),
+        'refunded'  => config('order_status_refunded'),
+        default     => config('order_status_pending'),
+    };
+
+    // 3. Load current order from DB — do NOT use cached/session values
+    $order = loadOrderFromDb($orderId);
+    if (!$order) {
+        log("{$trigger}: order not found. orderId={$orderId}");
+        return 'not_found';
+    }
+
+    // 4. Idempotency — order already at target status, nothing to do
+    //    This handles the race condition where both webhook and return-page fire concurrently.
+    if ((int) $order->status_id === (int) $newStatus) {
+        log("{$trigger}: skipped — already at status {$newStatus}. orderId={$orderId}");
+        return 'skipped';
+    }
+
+    // 5. Store Paymenthood metadata on the order record (for admin reference)
+    if ($phPaymentId > 0) {
+        storePaymentMetadata($orderId, [
+            'method'        => 'paymenthood',
+            'ph_payment_id' => $phPaymentId,
+            'ph_detail_url' => buildPanelDetailUrl($phPaymentId),
+        ]);
+    }
+
+    // 6. Apply the status change — three platform-specific calls:
+
+    // 6a. Update the status column in the order table
+    updateOrderStatusColumn($orderId, $newStatus);
+
+    // 6b. Call the platform's full status-change method (sends emails, fires hooks)
+    $notified = triggerStatusChange($orderId, $newStatus, $order->token);
+
+    // 6c. Write a history / audit log entry on the order
+    $comment = "Order status changed by Paymenthood {$trigger}.\n"
+             . "Payment State: {$paymentState}\n"
+             . "Transaction ID: {$transactionId}";
+    writeOrderHistory($orderId, $newStatus, $notified, $comment);
+
+    log("{$trigger}: completed. orderId={$orderId} paymentState={$paymentState} newStatus={$newStatus}");
+    return 'changed';
+}
+```
+
+**When to call with `terminalOnly=true` vs `false`:**
+
+| Caller | `terminalOnly` | Reason |
+|--------|:---:|---|
+| Webhook handler | `false` | Webhook is the authoritative source — all states are valid |
+| Return-page handler (buyer returns from gateway) | `true` | Webhook may fire concurrently or may have already fired; only apply if state is definitively resolved |
+
+**Platform adaptation — the three status-change calls:**
+
+| Call | PhocaCart equivalent | J2Commerce equivalent | WooCommerce equivalent |
+|------|----------------------|-----------------------|------------------------|
+| Update status column | `PhocacartOrderStatus::changeStatusInOrderTable()` | `$order->update(['status'=>...])` | `$order->set_status(...)` |
+| Full status change (emails) | `PhocacartOrderStatus::changeStatus()` | Your platform's order update hook | `$order->save()` |
+| History / audit entry | `PhocacartOrderStatus::setHistory()` | Append to order notes | `$order->add_order_note(...)` |
+
+> The idempotency check at step 4 is the single most important safeguard. Reload the order row fresh from the database immediately before the check — do not rely on a value loaded earlier in the request, because a concurrent webhook or a race with the return page may have already updated it.
 
 ## 10. Payment Result / Confirmation Card
 
@@ -1871,34 +2598,34 @@ After the buyer returns from Paymenthood (via the return URL), render a styled c
 
 ### 10.1 Result Card States
 
-The card has four visual states based on the payment outcome:
+The card has three visual display states. Note that `disputed` is displayed as Failed (even though it has its own order status in the database).
 
-| State | Header gradient | Icon | Header title | Badge |
-|-------|-----------------|------|--------------|-------|
-| **Captured / Success** | `#065f46 → #047857` (green) | Checkmark | Payment Confirmed | `background:#059669` "Captured" |
-| **Failed** | `#7f1d1d → #991b1b` (red) | X circle | Payment Failed | `background:#dc2626` "Failed" |
-| **Pending / Created** | `#1e3a5f → #1e40af` (blue) | Clock | Payment Processing | `background:#2563eb` "Processing" |
-| **Service Unavailable** | `#7f1d1d → #991b1b` (red) | Info circle | Service Unavailable | N/A — different card |
+| Payment state(s) | Display state | Header gradient | Badge bg | Badge text | Badge dot |
+|---|---|---|---|---|---|
+| `captured` | **Confirmed** | dark navy `#0f172a → #1e3a5f` | `linear-gradient(135deg, #0f172a, #1e3a5f)` | `Confirmed` | `#34d399` |
+| `failed`, `disputed` | **Failed** | dark red `#7f1d1d → #991b1b` | `#dc2626` | `Failed` | `#fca5a5` |
+| anything else (`pending`, `created`, …) | **Pending** | dark blue `#0f172a → #1e3a5f` | `#f59e0b` (amber) | `Pending` | `#fde68a` |
 
-**Determining the state:**
+> **Important:** The header gradient is set via a **fixed CSS rule** (not dynamically injected per state). State differentiation is communicated through the badge colour and the icon inside the circular header frame. If you want different header colours per state, you must override `.phrc-top` with an inline `style` attribute on the element itself.
 
-After the buyer returns via the return URL, query the Paymenthood API to check the actual payment status:
+**State determination logic:**
+```php
+$isConfirmed = ($paymentState === 'captured');
+$isFailed    = in_array($paymentState, ['failed', 'disputed'], true);
+$isPending   = !$isConfirmed && !$isFailed;
+// includes: 'created', 'pending', 'refunded', 'voided', or any unknown state
+```
+
+**Determining the state — call the API after the buyer returns:**
 
 ```php
-// Call GET /api/apps/{appId}/payments/referenceId:{orderId}
-$response = $httpClient->get(
-    PAYMENT_API_URL . "/api/apps/{$appId}/payments/referenceId:{$orderId}",
-    ['Authorization' => "Bearer {$token}"]
-);
-
-$paymentData = json_decode($response->body, true);
+// GET /api/apps/{appId}/payments/referenceId:{orderId}
+$response     = $httpClient->get($verifyUrl, ['Authorization' => "Bearer {$token}"]);
+$paymentData  = json_decode($response->body, true);
 $paymentState = strtolower($paymentData['paymentState'] ?? '');
-
-// Map to display state
-$isConfirmed = in_array($paymentState, ['completed', 'captured', 'success', 'paid'], true);
-$isFailed    = in_array($paymentState, ['failed', 'declined', 'expired', 'voided'], true);
-$isPending   = !$isConfirmed && !$isFailed; // includes "created", "pending"
 ```
+
+Then call `syncPaymentStatus($orderId, $paymentState, ..., 'ReturnFallback', terminalOnly: true)` to apply the status if the webhook hasn't fired yet. The idempotency check inside `syncPaymentStatus` makes this safe to call regardless.
 
 ---
 
@@ -1977,21 +2704,21 @@ $isPending   = !$isConfirmed && !$isFailed; // includes "created", "pending"
 </div>
 ```
 
-**Header state values:**
+**Header state values (exact strings from implementation):**
 
-| State | `headerTitle` | `headerSub` | Icon path |
-|-------|---------------|-------------|-----------|
-| Captured | `Payment Confirmed` | `Your payment has been successfully processed` | `<polyline points="20 6 9 17 4 12"/>` |
-| Failed | `Payment Failed` | `Your payment could not be processed` | `<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>` |
-| Pending | `Payment Processing` | `Your payment is being processed` | `<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>` |
+| State | `headerTitle` | `headerSub` | Icon path (inside `.phrc-check svg`) |
+|-------|---------------|-------------|--------------------------------------|
+| Captured | `Payment Successful` | `Your transaction has been completed` | `<polyline points="20 6 9 17 4 12"/>` |
+| Failed / Disputed | `Payment Failed` | `Your transaction could not be completed` | `<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>` |
+| Pending | `Payment Pending` | `Your payment is awaiting confirmation` | `<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>` |
 
-**Badge values:**
+**Badge values (exact strings from implementation):**
 
-| State | `badgeText` | `badgeBg` CSS | `dotColor` CSS |
-|-------|-------------|---------------|----------------|
-| Captured | `Captured` | `background:#059669` | `#34d399` |
-| Failed | `Failed` | `background:#dc2626` | `#fca5a5` |
-| Pending | `Processing` | `background:#2563eb` | `#93c5fd` |
+| State | `badgeText` | Badge background CSS | Dot color CSS |
+|-------|-------------|----------------------|---------------|
+| Captured | `Confirmed` | `background:linear-gradient(135deg,#0f172a 0%,#1e3a5f 100%)` | `#34d399` |
+| Failed / Disputed | `Failed` | `background:#dc2626` | `#fca5a5` |
+| Pending | `Pending` | `background:#f59e0b` | `#fde68a` |
 
 **Continue Payment button logic:**
 - Only show when payment is NOT confirmed (`$isConfirmed === false`)
@@ -2248,22 +2975,28 @@ function fetchExistingPaymentRedirectUrl(string $appId, string $token, int $orde
     $state = strtolower($data['paymentState'] ?? '');
     $redirectUrl = $data['redirectUrl'] ?? null;
 
-    // Only reuse if the payment is still in "Created" state (not yet used)
-    if ($state === 'created' && !empty($redirectUrl)) {
+    // Payment already captured — block a second payment attempt
+    if ($state === 'captured') {
+        return 'ALREADY_PAID'; // sentinel — caller should redirect to result page
+    }
+
+    // Payment still pending — buyer can continue where they left off
+    if ($state !== '' && !empty($redirectUrl)) {
         return $redirectUrl;
     }
 
-    return null;
+    return null; // expired or no redirectUrl available
 }
 ```
 
-**Sentinel values returned by the payment creation function:**
+**Sentinel values returned by `createHostedPayment`:**
 
 | Return value | Meaning | Action |
 |--------------|---------|--------|
 | `'APP_INACTIVE'` | App license expired | Redirect to result page with `?ph_error=inactive` |
+| `'ALREADY_PAID'` | `fetchExistingPaymentRedirectUrl` found the payment is already `captured` | Redirect directly to result page — don't allow a second payment |
 | Valid URL string | Hosted page URL (new or recovered) | Redirect buyer to Paymenthood checkout |
-| `null` or empty | Unrecoverable error | Show disabled button with error alert |
+| `null` or empty | Unrecoverable error | Redirect to checkout with warning message |
 
 ---
 
@@ -2549,6 +3282,10 @@ Translate these strings for any locale:
 | `STATUS_PENDING_LABEL` | Order Status — Pending |
 | `STATUS_FAILED_LABEL` | Order Status — Failed |
 | `STATUS_CANCELLED_LABEL` | Order Status — Cancelled |
+| `STATUS_DISPUTED_LABEL` | Order Status — Disputed |
+| `STATUS_DISPUTED_DESC` | Order status to set when a chargeback or fraud dispute is opened |
+| `STATUS_REFUNDED_LABEL` | Order Status — Refunded |
+| `STATUS_REFUNDED_DESC` | Order status to set when the payment has been refunded |
 | `CONTINUE_TO_PAY` | Continue to pay |
 | `REDIRECT_TO_PAYMENTHOOD` | You will be redirected to Paymenthood in order to perform and complete your payment securely. |
 | `POS_NOTICE` | Use the Paymenthood terminal to collect payment for this order. |
@@ -2564,11 +3301,12 @@ Translate these strings for any locale:
 | `PAYMENT_FAILED_SUB` | Your payment could not be processed |
 | `PAYMENT_PROCESSING_TITLE` | Payment Processing |
 | `PAYMENT_PROCESSING_SUB` | Your payment is being processed |
-| `BADGE_CAPTURED` | Captured |
+| `BADGE_CAPTURED` | Confirmed |
 | `BADGE_FAILED` | Failed |
-| `BADGE_PROCESSING` | Processing |
+| `BADGE_PROCESSING` | Pending |
 | `CONTINUE_PAYMENT` | Continue Payment |
 | `SANDBOX_BADGE` | Sandbox |
+| `PAYMENT_SESSION_EXPIRED` | Payment session could not be created. Please return to checkout and try again. |
 
 ---
 
@@ -2600,28 +3338,50 @@ Work through this list when building a new Paymenthood integration on any platfo
 
 - [ ] On checkout page load: look up Paymenthood payment method DB ID, inject icon strip JS
 - [ ] Implement lightweight AJAX endpoint that proxies checkout methods JSON (no CSRF, no tokens exposed to browser)
-- [ ] In payment render step: load active credentials, call `POST /api/apps/{appId}/payments/hosted-page`
+- [ ] In payment **card render step** (not payment step): call `fetchCheckoutMethods` for icon tiles only — do NOT create the hosted payment session yet
+- [ ] Set the CTA button `href` to your local **AJAX Pay endpoint** (`/payment/pay?order_id={orderId}`) — not to Paymenthood directly
+- [ ] **AJAX Pay endpoint** (`handleAjaxPay`):
+  - [ ] Read `order_id` from URL query param (not from session)
+  - [ ] Load order data fresh from DB
+  - [ ] Call `POST /api/apps/{appId}/payments/hosted-page`
+  - [ ] Handle `'APP_INACTIVE'` sentinel → redirect to result with `?ph_error=inactive`
+  - [ ] Handle `'ALREADY_PAID'` sentinel → redirect to result page (success path)
+  - [ ] Handle `null` / empty → redirect to checkout with warning flash message
+  - [ ] On success → `Location: {redirectUrl}` (redirect to Paymenthood)
+- [ ] Embed `order_id` in the `returnUrl` passed to Paymenthood so the result page works after session expiry
 - [ ] Handle `AppInactiveException` (HTTP 400) — return `'APP_INACTIVE'` sentinel
-- [ ] Handle "payment already used" (HTTP 400) — try `GET /payments/referenceId:{orderId}` to recover existing `redirectUrl`
+- [ ] Handle "payment already used" (HTTP 400) — try `GET /payments/referenceId:{orderId}` to recover `redirectUrl`; if `paymentState=captured` return `'ALREADY_PAID'`
 - [ ] Handle empty checkout methods — render "unavailable" card without pay button
 - [ ] Detect localhost/private IP and show warning banner
 - [ ] Render payment card HTML with all provider tiles
 - [ ] Embed logo as base64 in payment card header
 - [ ] Display sandbox badge inline with Order ID when sandbox mode is active
-- [ ] Render CTA button as `<a href="{redirectUrl}">` or disabled `<button>` on unrecoverable API failure
+- [ ] Render CTA as `<a href="{ajaxPayUrl}">` or disabled `<button>` on empty methods
 - [ ] Implement return URL handler:
+  - [ ] Read `order_id` from URL first; fall back to session only if absent
   - [ ] Query `GET /api/apps/{appId}/payments/referenceId:{orderId}` for actual payment state
-  - [ ] Render confirmation card with correct state (captured/failed/pending)
+  - [ ] Call `syncPaymentStatus(orderId, paymentState, ..., terminalOnly: true)` as webhook fallback
+  - [ ] Render confirmation card based on display state: `captured` → Confirmed, `failed`/`disputed` → Failed, everything else → Pending
   - [ ] Include sandbox badge in result card when sandbox mode
-  - [ ] Show "Continue Payment" button for non-confirmed states with available `redirectUrl`
+  - [ ] Show "Continue Payment" button only for non-confirmed states with available `redirectUrl`
 - [ ] Implement `?ph_error=inactive` detection on result page → render "Service Unavailable" card
 - [ ] Implement cancel URL handler (restore cart, show message)
 - [ ] Implement webhook / IPN endpoint:
-  - [ ] Validate `Authorization: Bearer {secret}` using `hash_equals()`
-  - [ ] Parse `paymentState` and `referenceId` from JSON body
-  - [ ] Map payment state to platform order status
-  - [ ] Update order status in your database
-  - [ ] Respond `HTTP 200` + `{"received":true}`
+  - [ ] Read `Authorization: Bearer` header from `$_SERVER` and `getallheaders()` fallback
+  - [ ] Validate against stored webhook secret using `hash_equals()` — reject with 401 on mismatch
+  - [ ] Parse body; extract payload from `data['payment']` wrapper if present; fall back to bare body
+  - [ ] Extract `orderId` from `payload['referenceId']` or `payload['order_id']`
+  - [ ] **Re-verify payment state by calling API** (`GET /api/apps/{appId}/payments/referenceId:{orderId}`) — do not trust the webhook body's `paymentState` alone
+  - [ ] Call `syncPaymentStatus(orderId, paymentState, ..., terminalOnly: false)`
+  - [ ] Return `HTTP 502` if API verification fails (Paymenthood will retry)
+  - [ ] Return `HTTP 404` if order not found
+  - [ ] Respond `HTTP 200` + `{"received":true}` on success or idempotent skip
+- [ ] Implement `syncPaymentStatus` helper (see Section 9.6):
+  - [ ] Skip non-terminal states when `terminalOnly=true`
+  - [ ] Reload order fresh from DB before idempotency check
+  - [ ] Idempotency: skip if already at target status
+  - [ ] Store Paymenthood metadata (`ph_payment_id`, admin panel deep-link) on order record
+  - [ ] Three platform calls: update status column, trigger full status change (emails), write history entry
 
 ---
 
