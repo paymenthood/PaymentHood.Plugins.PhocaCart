@@ -50,7 +50,6 @@ use function ksort;
 use function number_format;
 use function round;
 use function rtrim;
-use function strlen;
 use function strtolower;
 use function strtoupper;
 use function substr;
@@ -61,7 +60,7 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
     protected $autoloadLanguage = true;
 
     // Paymenthood service URLs (single source of truth — also used by field classes)
-    public const PANEL_URL           = 'https://concole.paymenthood.com';
+    public const PANEL_URL           = 'https://console.paymenthood.com';
     public const PAYMENT_APP_API_URL = 'https://appapi.paymenthood.com';
     public const PAYMENT_API_URL     = 'https://api.paymenthood.com';
 

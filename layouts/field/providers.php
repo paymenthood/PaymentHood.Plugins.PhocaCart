@@ -42,4 +42,8 @@ $visibleProviders = array_values(array_filter($providers, static function ($prov
     <?php endforeach; ?>
 </div>
 </div>
+<?php elseif ($emptyText !== '') : ?>
+<div class="ph-providers-card">
+    <p><?= $emptyText; ?></p>
+</div>
 <?php endif; ?>

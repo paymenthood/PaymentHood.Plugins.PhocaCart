@@ -106,10 +106,14 @@ class ProvidersField extends FormField
                 return $this->doFetchAllProviders();
             }, [], 'providers_v1', false);
 
-            return is_array($result) ? $result : [];
+            if (is_array($result) && $result !== []) {
+                return $result;
+            }
         } catch (\Exception $e) {
-            return $this->doFetchAllProviders();
         }
+
+        // Never let a transient timeout pin the admin UI blank for the cache lifetime.
+        return $this->doFetchAllProviders();
     }
 
     private function doFetchAllProviders(): array
