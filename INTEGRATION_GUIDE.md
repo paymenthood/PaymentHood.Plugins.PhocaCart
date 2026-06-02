@@ -127,16 +127,16 @@ Define these once in your integration and reference them everywhere:
 
 ```php
 // PHP constants example
-const PANEL_URL           = 'https://black-cliff-07cabf01e.7.azurestaticapps.net';
-const PAYMENT_APP_API_URL = 'https://payment-app-service-stage-eje7arhbe0crhpcu.westeurope-01.azurewebsites.net';
-const PAYMENT_API_URL     = 'https://payment-service-stage-baauhwa0ghbjdzc7.westeurope-01.azurewebsites.net';
+const PANEL_URL           = 'https://conosle.paymenthood.com';
+const PAYMENT_APP_API_URL = 'https://appapi.paymenthood.com';
+const PAYMENT_API_URL     = 'https://api.paymenthood.com';
 ```
 
 | Constant               | URL                                                                                  | Purpose                                              |
 |------------------------|--------------------------------------------------------------------------------------|------------------------------------------------------|
-| `PANEL_URL`            | `https://black-cliff-07cabf01e.7.azurestaticapps.net`                               | Merchant sign-in, OAuth redirect, app deep-links     |
-| `PAYMENT_APP_API_URL`  | `https://payment-app-service-stage-eje7arhbe0crhpcu.westeurope-01.azurewebsites.net` | License API, app management, providers, checkout methods |
-| `PAYMENT_API_URL`      | `https://payment-service-stage-baauhwa0ghbjdzc7.westeurope-01.azurewebsites.net`     | Create hosted payment sessions                       |
+| `PANEL_URL`            | `https://conosle.paymenthood.com`                               | Merchant sign-in, OAuth redirect, app deep-links     |
+| `PAYMENT_APP_API_URL`  | `https://appapi.paymenthood.com` | License API, app management, providers, checkout methods |
+| `PAYMENT_API_URL`      | `https://api.paymenthood.com`     | Create hosted payment sessions                       |
 
 > These are **stage / pre-production** URLs. Swap in production URLs when going live.
 
@@ -236,7 +236,7 @@ GET {PANEL_URL}/auth/signin
 
 **Full example:**
 ```
-https://black-cliff-07cabf01e.7.azurestaticapps.net/auth/signin
+https://conosle.paymenthood.com/auth/signin
   ?returnUrl=https%3A%2F%2Fyour-store.com%2Fadmin%2Fplugins%2Fedit%3Fid%3D42
   &grantAuthorization=true
 ```
@@ -391,7 +391,7 @@ Exchange the short-lived `authorizationCode` for persistent app credentials.
 
 ```bash
 curl -X GET \
-  "https://payment-app-service-stage-eje7arhbe0crhpcu.westeurope-01.azurewebsites.net/api/licenses/{licenseId}" \
+  "https://appapi.paymenthood.com/api/licenses/{licenseId}" \
   -H "Accept: text/plain" \
   -H "Authorization: Bearer {authorizationCode}"
 ```
@@ -424,7 +424,7 @@ Check if the merchant has connected at least one payment gateway.
 
 ```bash
 curl -X GET \
-  "https://payment-app-service-stage-eje7arhbe0crhpcu.westeurope-01.azurewebsites.net/api/apps/{appId}" \
+  "https://appapi.paymenthood.com/api/apps/{appId}" \
   -H "Accept: application/json" \
   -H "Authorization: Bearer {appToken}"
 ```
@@ -445,7 +445,7 @@ Tell Paymenthood which `Authorization` header to send when it POSTs webhooks to 
 
 ```bash
 curl -X PATCH \
-  "https://payment-app-service-stage-eje7arhbe0crhpcu.westeurope-01.azurewebsites.net/api/apps/{appId}" \
+  "https://appapi.paymenthood.com/api/apps/{appId}" \
   -H "Accept: text/plain" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer {appToken}" \
@@ -466,7 +466,7 @@ Used in: **admin gateway cards**, **frontend checkout icon strip**, **frontend p
 
 ```bash
 curl -X GET \
-  "https://payment-app-service-stage-eje7arhbe0crhpcu.westeurope-01.azurewebsites.net/api/apps/{appId}/payment-profiles/payment-checkout-methods" \
+  "https://appapi.paymenthood.com/api/apps/{appId}/payment-profiles/payment-checkout-methods" \
   -H "Accept: text/plain" \
   -H "Authorization: Bearer {appToken}"
 ```
@@ -513,7 +513,7 @@ Cache this response for up to 24 hours.
 
 ```bash
 curl -X GET \
-  "https://payment-app-service-stage-eje7arhbe0crhpcu.westeurope-01.azurewebsites.net/api/apps/providers" \
+  "https://appapi.paymenthood.com/api/apps/providers" \
   -H "Accept: application/json"
 ```
 
@@ -541,7 +541,7 @@ Create a hosted payment session. Returns a `redirectUrl` to send the buyer to.
 
 ```bash
 curl -X POST \
-  "https://payment-service-stage-baauhwa0ghbjdzc7.westeurope-01.azurewebsites.net/api/apps/{appId}/payments/hosted-page" \
+  "https://api.paymenthood.com/api/apps/{appId}/payments/hosted-page" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json" \
   -H "Authorization: Bearer {appToken}" \
@@ -785,7 +785,7 @@ Render two side-by-side cards — one for sandbox, one for live:
 **App panel deeplink:**
 ```
 {PANEL_URL}/{appId}/gateways
-e.g. https://black-cliff-07cabf01e.7.azurestaticapps.net/abc-123/gateways
+e.g. https://conosle.paymenthood.com/abc-123/gateways
 ```
 
 ---

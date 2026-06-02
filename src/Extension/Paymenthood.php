@@ -61,9 +61,9 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
     protected $autoloadLanguage = true;
 
     // Paymenthood service URLs (single source of truth — also used by field classes)
-    public const PANEL_URL           = 'https://black-cliff-07cabf01e.7.azurestaticapps.net';
-    public const PAYMENT_APP_API_URL = 'https://payment-app-service-stage.arthurcraftlab.com';
-    public const PAYMENT_API_URL     = 'https://payment-service-stage.arthurcraftlab.com';
+    public const PANEL_URL           = 'https://concole.paymenthood.com';
+    public const PAYMENT_APP_API_URL = 'https://appapi.paymenthood.com';
+    public const PAYMENT_API_URL     = 'https://api.paymenthood.com';
 
     protected string $paymenthood_panel_url           = self::PANEL_URL;
     protected string $paymenthood_payment_app_api_url = self::PAYMENT_APP_API_URL;
