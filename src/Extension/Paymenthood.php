@@ -191,6 +191,49 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
     }
 
     /**
+     * Rebuild the minimal PhocaCart info-session payload for a finished order.
+     *
+     * PhocaCart's info view reads order context only from the phocaCart session.
+     * When the buyer returns from an external payment page after the original
+     * checkout session has expired, we need to restore that payload from order_id.
+     */
+    private function restoreInfoSessionForOrder(int $orderId, array $message = []): bool
+    {
+        if ($orderId < 1) {
+            return false;
+        }
+
+        $orderView   = new \PhocacartOrderView();
+        $orderCommon = $orderView->getItemCommon($orderId);
+
+        if (!$orderCommon || !isset($orderCommon->id)) {
+            $this->log('restoreInfoSessionForOrder: order not found. orderId=' . $orderId, Log::WARNING);
+            return false;
+        }
+
+        $shippingMethod = json_decode((string) ($orderCommon->params_shipping ?? ''), true) ?: [];
+        $paymentMethod  = json_decode((string) ($orderCommon->params_payment ?? ''), true) ?: [];
+
+        $session = Factory::getSession();
+        $session->set('infoaction', (int) $session->get('infoaction', 3, 'phocaCart') ?: 3, 'phocaCart');
+        $session->set('infodata', [
+            'order_id'        => (int) $orderCommon->id,
+            'order_token'     => (string) ($orderCommon->order_token ?? ''),
+            'user_id'         => (int) ($orderCommon->user_id ?? 0),
+            'shipping_id'     => (int) ($orderCommon->shipping_id ?? 0),
+            'payment_id'      => (int) ($orderCommon->payment_id ?? 0),
+            'shipping_method' => (string) ($shippingMethod['method'] ?? ''),
+            'payment_method'  => (string) ($paymentMethod['method'] ?? $this->getPluginName()),
+        ], 'phocaCart');
+
+        if (!empty($message)) {
+            $session->set('infomessage', $message, 'phocaCart');
+        }
+
+        return true;
+    }
+
+    /**
      * Applies a Paymenthood payment status to a PhocaCart order.
      *
      * Shared by both the server-to-server webhook and the return-page fallback so
@@ -761,6 +804,9 @@ JS;
         $message = $event->getArgument('message');
         $message['payment_nodownload'] = $this->buildConfirmationCard($orderId, $totalAmount, $currencyCode, $date, $paymentState, $redirectUrl);
         $event->setArgument('message', $message);
+
+        // Rehydrate the info session for the redirect to com_phocacart info view.
+        $this->restoreInfoSessionForOrder($orderId, $message);
     }
 
     /**
@@ -1102,6 +1148,11 @@ HTML;
         $app   = Factory::getApplication();
         $input = $app->getInput();
 
+        $group = $input->getCmd('group', '');
+        if ($group !== '' && $group !== 'pcp') {
+            return;
+        }
+
         // Shop isolation: both this plugin (group=pcp) and the J2Commerce Paymenthood plugin
         // (group=j2commerce) register onAjaxPaymenthood. Joomla's system/j2commerce plugin
         // imports all j2commerce plugins on every request, so J2Commerce's handler fires here
@@ -1112,15 +1163,21 @@ HTML;
             return;
         }
 
+        $action = $input->getCmd('action', '');
+        if (in_array($action, ['checkoutmethods', 'pay'], true) && $shop !== 'phocacart') {
+            $this->log('Ignoring AJAX action without phocacart shop discriminator. action=' . $action . ' uri=' . Uri::getInstance()->toString(), Log::WARNING);
+            return;
+        }
+
         $this->log('Activation callback received. URI: ' . Uri::getInstance()->toString(), Log::INFO);
 
         // Public endpoint: return checkout methods as JSON (no CSRF needed — read-only API call)
-        if ($input->getString('action') === 'checkoutmethods') {
+        if ($action === 'checkoutmethods') {
             $this->handleAjaxCheckoutMethods();
         }
 
         // Pay action: create hosted payment on demand and redirect to Paymenthood
-        if ($input->getString('action') === 'pay') {
+        if ($action === 'pay') {
             $this->handleAjaxPay();
         }
 
@@ -1533,14 +1590,14 @@ HTML;
 
                     if ($iconUri1 !== '') {
                         $safeImg  = htmlspecialchars($iconUri1, ENT_QUOTES, 'UTF-8');
-                        $iconHtml = '<img src="' . $safeImg . '" alt="' . $safeProvider . '" class="ph-provider-logo">';
+                        $iconHtml = '<img src="' . $safeImg . '" alt="' . $safeProvider . '" class="ph-provider-logo ph-lazy-image">';
                     } else {
                         // Only a white/light icon (iconUri2) — render on dark pill.
                         $safeImg  = htmlspecialchars($iconUri2, ENT_QUOTES, 'UTF-8');
-                        $iconHtml = '<span class="ph-dark-pill"><img src="' . $safeImg . '" alt="' . $safeProvider . '" class="ph-provider-logo"></span>';
+                        $iconHtml = '<span class="ph-dark-pill"><img src="' . $safeImg . '" alt="' . $safeProvider . '" class="ph-provider-logo ph-lazy-image"></span>';
                     }
 
-                    $cards .= '<div class="ph-method-tile">'
+                    $cards .= '<div class="ph-method-tile ph-skeleton-box">'
                             . '<span class="ph-icon">' . $iconHtml . '</span>'
                             . '</div>';
                 }
@@ -1561,8 +1618,8 @@ HTML;
             . '#ph-card{background:#fff;border-radius:24px;border:1.5px solid rgba(99,91,255,.18);box-shadow:0 0 0 4px rgba(99,91,255,.06),0 8px 40px rgba(15,23,42,.13),0 2px 8px rgba(99,91,255,.08);overflow:hidden}'
             // Card header — dark gradient strip with Paymenthood branding
             . '#ph-card-header{display:flex;align-items:center;justify-content:space-between;padding:20px 24px;background:linear-gradient(135deg,#0f172a 0%,#1e3a5f 100%)}'
-            . '#ph-card-header .ph-brand{display:flex;align-items:center}'
-            . '#ph-card-header .ph-brand-logo{display:block!important;flex:0 0 auto;height:80px!important;min-height:80px!important;max-height:80px!important;width:auto!important;max-width:none!important}'
+            . '#ph-card-header .ph-brand{display:flex;align-items:center;justify-content:center;min-height:80px}'
+            . '#ph-card-header .ph-brand-logo{display:block!important;flex:0 0 auto;height:auto!important;max-height:72px!important;width:auto!important;max-width:100%!important;object-fit:contain}'
             . '.ph-order-ref{display:flex;align-items:center;justify-content:center;gap:8px;text-align:center;margin-bottom:14px;font-size:12px;font-weight:600;color:#64748b;letter-spacing:.03em}'
             . '.ph-order-ref span{display:inline-flex;align-items:center;gap:5px;padding:4px 12px;border-radius:8px;background:#f1f5f9;border:1px solid #e2e8f0;color:#475569;font-weight:700;font-size:12px}'
             . '.ph-order-ref svg{width:12px;height:12px;flex-shrink:0;color:#94a3b8}'
@@ -1575,7 +1632,8 @@ HTML;
             . '.ph-method-tile{display:inline-flex;align-items:center;justify-content:center;width:100%;height:68px;padding:8px;border:1.5px solid #e2e8f0;border-radius:14px;background:#f8fafc}'
             . '.ph-method-tile .ph-icon{display:flex;align-items:center;justify-content:center;width:100%;height:100%}'
             . '.ph-icon-card svg{width:40px;height:40px;color:#334155}'
-            . '.ph-provider-logo{display:block;max-height:40px;max-width:64px;width:auto;object-fit:contain}'
+            . '.ph-provider-logo{display:block;max-height:40px;max-width:64px;width:auto;object-fit:contain;opacity:0;transition:opacity .2s ease;position:relative;z-index:1}'
+            . '.ph-method-tile.ph-loaded .ph-provider-logo{opacity:1}'
             . '.ph-dark-pill{display:inline-flex;align-items:center;justify-content:center;width:56px;height:40px;border-radius:8px;background:#1e293b;padding:5px}'
             . '.ph-dark-pill .ph-provider-logo{max-height:30px;max-width:46px}'
             // Divider
@@ -1589,8 +1647,10 @@ HTML;
             . '#ph_pay_btn:hover{opacity:.92;transform:translateY(-1px)}'
             . '#ph_pay_btn:active{transform:translateY(0)}'
             . '#ph_pay_btn svg{width:16px;height:16px}'
+            . '#ph_pay_btn.ph-loading{opacity:.82;pointer-events:none;cursor:wait}'
             . '.ph-sandbox-badge{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:6px;background:rgba(251,191,36,.15);border:1px solid rgba(251,191,36,.4);color:#b45309;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}'
             . '.ph-sandbox-badge svg{width:12px;height:12px;flex-shrink:0}'
+            . '@keyframes phshimmer{100%{transform:translateX(100%)}}'
             . '@media(max-width:380px){.ph-methods{grid-template-columns:repeat(2,1fr)}.ph-provider-logo{max-height:34px;max-width:54px}}'
             . '</style>';
 
@@ -1612,7 +1672,7 @@ HTML;
                 . '<div id="ph-card">'
                 . '<div id="ph-card-header">'
                 .   '<div class="ph-brand">'
-                .     '<img src="' . $logoUrl . '" alt="Paymenthood" class="ph-brand-logo" style="display:block;height:80px;min-height:80px;max-height:80px;width:auto;max-width:none;flex:0 0 auto;">'
+                .     '<img src="' . $logoUrl . '" alt="Paymenthood" class="ph-brand-logo" style="display:block;height:auto;max-height:72px;width:auto;max-width:100%;object-fit:contain;">'
                 .   '</div>'
                 . '</div>'
                 . '<div id="ph-card-body">'
@@ -1644,8 +1704,8 @@ HTML;
 
             // Header
             . '<div id="ph-card-header">'
-            .   '<div class="ph-brand">'
-            .     '<img src="' . $logoUrl . '" alt="Paymenthood" class="ph-brand-logo" style="display:block;height:80px;min-height:80px;max-height:80px;width:auto;max-width:none;flex:0 0 auto;">'
+            .   '<div class="ph-brand ph-skeleton-box">'
+            .     '<img src="' . $logoUrl . '" alt="Paymenthood" class="ph-brand-logo ph-lazy-image" style="display:block;height:80px;min-height:80px;max-height:80px;width:auto;max-width:none;flex:0 0 auto;">'
             .   '</div>'
             . '</div>'
 
@@ -1667,7 +1727,8 @@ HTML;
             . '</div>'
 
             . '</div>'
-            . '</div>';
+        . '</div>'
+            . '<script>(function(){var btn=document.getElementById("ph_pay_btn");if(btn){btn.addEventListener("click",function(){if(this.classList.contains("ph-loading")){return;}this.classList.add("ph-loading");this.setAttribute("aria-busy","true");});}var imgs=document.querySelectorAll("#ph-wrap .ph-lazy-image");if(!imgs.length){return;}imgs.forEach(function(img){var host=img.closest(".ph-method-tile,.ph-brand");if(!host){return;}var done=function(){host.classList.add("ph-loaded");};if(img.complete&&img.naturalWidth>0){done();return;}img.addEventListener("load",done,{once:true});img.addEventListener("error",done,{once:true});});})();</script>';
     }
 
     private function inlineCheckoutMethodIcons(array $methods): array
@@ -1827,14 +1888,14 @@ HTML;
         if ($redirectUrl === 'ALREADY_PAID') {
             $this->log('[Pay] Order #' . $orderId . ' already paid. Redirecting to confirmation.');
             // Order already paid (e.g., from another tab) — go to the result page
-            $resultUrl = $baseUrl . 'index.php?option=com_phocacart&view=response&task=response.paymentrecieve&type=paymenthood&mid=1';
+            $resultUrl = $baseUrl . 'index.php?option=com_phocacart&view=response&task=response.paymentrecieve&type=paymenthood&mid=1&order_id=' . $orderId;
             header('Location: ' . $resultUrl);
             exit;
         }
 
         if ($redirectUrl === 'APP_INACTIVE') {
             $this->log('[Pay] Order #' . $orderId . ' — app inactive, showing unavailable message.', Log::WARNING);
-            $resultUrl = $baseUrl . 'index.php?option=com_phocacart&view=response&task=response.paymentrecieve&type=paymenthood&mid=1&ph_error=inactive';
+            $resultUrl = $baseUrl . 'index.php?option=com_phocacart&view=response&task=response.paymentrecieve&type=paymenthood&mid=1&ph_error=inactive&order_id=' . $orderId;
             header('Location: ' . $resultUrl);
             exit;
         }

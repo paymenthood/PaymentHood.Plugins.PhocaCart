@@ -51,6 +51,7 @@
 .ph-logo-wrap {
     flex-shrink: 0;
     line-height: 0;
+    position: relative;
 }
 
 .ph-logo {
@@ -117,6 +118,10 @@
 .ph-paymenthood-control-group .ph-providers-card {
     width: 100%;
     max-width: 720px;
+}
+
+.ph-connected-hub .ph-card-connected-body {
+    background: #ffffff;
 }
 
 .ph-card-connected {
@@ -228,6 +233,11 @@
 [data-bs-theme="dark"] .ph-card-connected-title,
 .joomla-color-scheme-dark .ph-card-connected-title {
     color: #dbeafe;
+}
+
+[data-bs-theme="dark"] .ph-connected-hub .ph-card-connected-body,
+.joomla-color-scheme-dark .ph-connected-hub .ph-card-connected-body {
+    background: #0f172a;
 }
 
 [data-bs-theme="dark"] .ph-card-disconnected-title,

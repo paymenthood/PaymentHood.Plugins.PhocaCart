@@ -38,6 +38,28 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     };
 
+    var initSkeletonImages = function () {
+        document.querySelectorAll('.ph-lazy-image').forEach(function (img) {
+            var host = img.closest('.ph-provider-item, .ph-logo-wrap');
+
+            if (!host) {
+                return;
+            }
+
+            var markLoaded = function () {
+                host.classList.add('ph-loaded');
+            };
+
+            if (img.complete && img.naturalWidth > 0) {
+                markLoaded();
+                return;
+            }
+
+            img.addEventListener('load', markLoaded, { once: true });
+            img.addEventListener('error', markLoaded, { once: true });
+        });
+    };
+
     var syncProviderGrid = function () {
         document.querySelectorAll('.ph-providers-grid').forEach(function (grid) {
             var width = grid.clientWidth;
@@ -189,8 +211,10 @@ document.addEventListener('DOMContentLoaded', function () {
 
     initCardRows();
     initProviderImages();
+    initSkeletonImages();
     fixSvgImages(function () {
         initProviderImages(); // re-run now that data-light-src / data-dark-src hold blob URLs
+        initSkeletonImages();
         syncProviderGrid();
     });
     syncProviderGrid();
@@ -198,8 +222,8 @@ document.addEventListener('DOMContentLoaded', function () {
     window.addEventListener('resize', syncProviderGrid);
 
     if (window.ResizeObserver) {
-        document.querySelectorAll('.ph-providers-card').forEach(function (card) {
-            new ResizeObserver(syncProviderGrid).observe(card);
+        document.querySelectorAll('.ph-providers-grid').forEach(function (grid) {
+            new ResizeObserver(syncProviderGrid).observe(grid);
         });
     }
 

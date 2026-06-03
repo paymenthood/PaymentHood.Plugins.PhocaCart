@@ -61,14 +61,14 @@ $logoDarkEscaped  = htmlspecialchars($logoDark, ENT_QUOTES, 'UTF-8');
         <div class="ph-logo-wrap">
                 <img
                     src="<?= $logoLightEscaped; ?>"
-                    class="ph-logo ph-logo--on-light"
+                    class="ph-logo ph-logo--on-light ph-lazy-image"
                     alt="Paymenthood"
                     loading="eager"
                     decoding="async"
                 >
                 <img
                     src="<?= $logoDarkEscaped; ?>"
-                    class="ph-logo ph-logo--on-dark"
+                    class="ph-logo ph-logo--on-dark ph-lazy-image"
                     alt=""
                     loading="eager"
                     decoding="async"
@@ -103,6 +103,27 @@ $renewUrl         = htmlspecialchars((string) ($displayData['renewUrl'] ?? ''), 
     </div>
 </div>
 <?php endif; ?>
+<div class="card mb-3 ph-card-connected ph-connected-hub">
+    <div class="card-header ph-card-connected-header d-flex align-items-center gap-3 fw-semibold">
+        <div class="ph-logo-wrap">
+            <img
+                src="<?= $logoLightEscaped; ?>"
+                class="ph-logo ph-logo--on-light ph-lazy-image"
+                alt="Paymenthood"
+                loading="eager"
+                decoding="async"
+            >
+            <img
+                src="<?= $logoDarkEscaped; ?>"
+                class="ph-logo ph-logo--on-dark ph-lazy-image"
+                alt=""
+                loading="eager"
+                decoding="async"
+            >
+        </div>
+        <span class="ph-card-connected-title"><?= htmlspecialchars($connectedText, ENT_QUOTES, 'UTF-8'); ?></span>
+    </div>
+    <div class="card-body ph-card-connected-body">
 <div class="ph-gateway-apps">
 <?php foreach ($apps as $app) : ?>
     <?php if (!is_array($app)) { continue; } ?>
@@ -174,5 +195,7 @@ $renewUrl         = htmlspecialchars((string) ($displayData['renewUrl'] ?? ''), 
         </div>
     </div>
 <?php endforeach; ?>
+</div>
+    </div>
 </div>
 <?php endif; ?>
