@@ -1,5 +1,4 @@
 document.addEventListener('DOMContentLoaded', function () {
-    var licenseInput = document.querySelector('input[name="jform[params][license_id]"]');
     var sandboxInput = document.querySelector('input[name="jform[params][sandbox]"]');
 
     var isDarkTheme = function () {
@@ -227,38 +226,57 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    if (!licenseInput) {
-        return;
-    }
+    // Connect, "Connect to another license" and Disconnect. The buttons are inside Joomla's
+    // settings form, where a form of their own cannot be, so each click posts a small form
+    // made here: to the plugin's own address, with Joomla's form token and nothing else.
+    var connectPosted = false;
 
-    var connectedRows = [];
+    var initConnectActions = function () {
+        document.querySelectorAll('.ph-connect-action').forEach(function (button) {
+            // This file can be on the page twice (the fields load it by two addresses): bind once.
+            if (button.dataset.phBound === '1') {
+                return;
+            }
 
-    document.querySelectorAll('.ph-connected-only').forEach(function (element) {
-        var row = element.closest('.control-group, .control-wrapper, .mb-3, .field-spacer, .form-group');
+            button.dataset.phBound = '1';
 
-        if (!row) {
-            row = element.closest('fieldset, .controls, .control-field');
-        }
+            button.addEventListener('click', function (event) {
+                event.preventDefault();
 
-        if (row) {
-            connectedRows.push(row);
-        }
-    });
+                var postUrl = button.dataset.phPostUrl || '';
+                var tokenName = button.dataset.phToken || '';
+                var confirmText = button.dataset.phConfirm || '';
 
-    var syncVisibility = function () {
-        var isConnected = licenseInput.value.trim() !== '';
-        connectedRows.forEach(function (row) {
-            row.style.display = isConnected ? '' : 'none';
+                if (!postUrl || !tokenName || button.disabled || connectPosted) {
+                    return;
+                }
+
+                if (confirmText && !window.confirm(confirmText)) {
+                    return;
+                }
+
+                var form = document.createElement('form');
+                form.method = 'post';
+                form.action = postUrl;
+                form.style.display = 'none';
+
+                var token = document.createElement('input');
+                token.type = 'hidden';
+                token.name = tokenName;
+                token.value = '1';
+                form.appendChild(token);
+
+                document.body.appendChild(form);
+                connectPosted = true;
+                form.submit();
+            });
         });
     };
 
-    syncVisibility();
+    initConnectActions();
 
-    var observer = new MutationObserver(syncVisibility);
-    observer.observe(licenseInput, {
-        attributes: true,
-        attributeFilter: ['value']
+    // Back from the console by the browser's Back button: the page is shown again as it was left.
+    window.addEventListener('pageshow', function () {
+        connectPosted = false;
     });
-
-    licenseInput.addEventListener('change', syncVisibility);
 });

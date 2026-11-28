@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <extension type="plugin" group="pcp" method="upgrade" scriptfile="script.php">
     <name>plg_pcp_paymenthood</name>
-    <author>Your Name</author>
+    <author>Paymenthood</author>
     <creationDate>2026-05-18</creationDate>
     <version>1.0.0</version>
     <description>PLG_PCP_PAYMENTHOOD_XML_DESCRIPTION</description>
@@ -27,12 +27,9 @@
             <fieldset name="basic" label="PLG_PCP_PAYMENTHOOD_FIELDSET_BASIC"
                 addfieldprefix="Joomla\Plugin\PhocacartPayment\Paymenthood\Field">
 
-                <!-- Credentials stored programmatically via OAuth callback -->
-                <field name="license_id"     type="hidden" default="" />
-                <field name="sandbox_app_id" type="hidden" default="" />
-                <field name="sandbox_token"  type="hidden" default="" />
-                <field name="live_app_id"    type="hidden" default="" />
-                <field name="live_token"     type="hidden" default="" />
+                <!-- The connection to a Paymenthood license (ids, API keys, webhook secrets) is not a
+                     setting and has no field here: it is kept outside params (ConnectionStore), so it
+                     is never in this form's HTML and a Save cannot drop it. -->
 
                 <field
                     name="sandbox"
@@ -47,7 +44,7 @@
                     <option value="0">JNO</option>
                 </field>
 
-                <!-- OAuth connect button — rendered by SetupbuttonField -->
+                <!-- The connected license and the connect / disconnect buttons — rendered by SetupbuttonField -->
                 <field
                     name="setup_button"
                     type="Setupbutton"

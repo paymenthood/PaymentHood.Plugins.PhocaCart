@@ -15,6 +15,11 @@
  * onPCPonPaymentWebhook         – handles server-to-server webhook / IPN
  * onPCPafterCancelPayment       – buyer clicked "cancel" on the gateway
  * onPCPonDisplayPaymentPos      – POS (point-of-sale) display helper
+ *
+ * com_ajax events handled
+ * -----------------------
+ * onAjaxPaymenthood             – the checkout's public actions (checkoutmethods, pay)
+ * onAjaxPaymenthoodphocacart    – connecting the shop to a Paymenthood license (administrators only)
  */
 
 namespace Joomla\Plugin\PhocacartPayment\Paymenthood\Extension;
@@ -28,31 +33,43 @@ use Joomla\CMS\Plugin\CMSPlugin;
 use Joomla\CMS\Router\Route;
 use Joomla\CMS\Session\Session;
 use Joomla\CMS\Uri\Uri;
+use Joomla\CMS\User\User;
 use Joomla\CMS\Log\Log;
 use Joomla\Event\Event;
 use Joomla\Event\SubscriberInterface;
 
+use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ConnectionStore;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ProviderIconHelper;
 
 use function array_diff_key;
 use function array_values;
+use function base64_encode;
+use function bin2hex;
 use function file_get_contents;
 use function file_put_contents;
+use function hash;
 use function hash_equals;
 use function hash_hmac;
 use function http_response_code;
 use function implode;
 use function is_array;
+use function is_bool;
 use function is_file;
+use function is_string;
 use function json_decode;
 use function json_encode;
 use function ksort;
 use function number_format;
+use function preg_match;
+use function random_bytes;
 use function round;
 use function rtrim;
+use function strcasecmp;
 use function strtolower;
 use function strtoupper;
+use function strtr;
 use function substr;
+use function time;
 use function urlencode;
 
 class Paymenthood extends CMSPlugin implements SubscriberInterface
@@ -63,6 +80,14 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
     public const PANEL_URL           = 'https://console.paymenthood.com';
     public const PAYMENT_APP_API_URL = 'https://appapi.paymenthood.com';
     public const PAYMENT_API_URL     = 'https://api.paymenthood.com';
+
+    // The administrator address of the connect actions, relative to Uri::base() (also used by the setup field).
+    // com_ajax names the event after its `plugin` variable: plugin=paymenthoodphocacart → onAjaxPaymenthoodphocacart.
+    public const CONNECT_AJAX_URL = 'index.php?option=com_ajax&group=pcp&plugin=paymenthoodphocacart&format=raw';
+
+    // A started connect waits in the administrator's session for the return from the console, 15 minutes at most.
+    private const PENDING_CONNECT_KEY      = 'plg_pcp_paymenthood_pending_connect';
+    private const PENDING_CONNECT_LIFETIME = 900;
 
     protected string $paymenthood_panel_url           = self::PANEL_URL;
     protected string $paymenthood_payment_app_api_url = self::PAYMENT_APP_API_URL;
@@ -85,6 +110,7 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
             'onPCPonDisplayPaymentPos'     => 'onPCPonDisplayPaymentPos',
             'onBeforeRender'               => 'onBeforeRender',
             'onAjaxPaymenthood'            => 'onAjaxPaymenthood',
+            'onAjaxPaymenthoodphocacart'   => 'onAjaxPaymenthoodPhocacart',
         ];
     }
 
@@ -98,14 +124,18 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
         return rtrim($this->paymenthood_payment_api_url, '/');
     }
 
-    /** Return the active app_id and token based on sandbox/live mode. */
+    /**
+     * Return the active app_id and token based on sandbox/live mode.
+     * The mode is a setting (params); the apps and their keys are the stored connection.
+     */
     private function getActiveCredentials(): array
     {
-        $isSandbox = (int) $this->params->get('sandbox', 1) === 1;
+        $isSandbox  = (int) $this->params->get('sandbox', 1) === 1;
+        $connection = ConnectionStore::load();
 
         return [
-            'app_id' => (string) $this->params->get($isSandbox ? 'sandbox_app_id' : 'live_app_id', ''),
-            'token'  => (string) $this->params->get($isSandbox ? 'sandbox_token'  : 'live_token',  ''),
+            'app_id' => (string) ($connection[$isSandbox ? 'sandbox_app_id' : 'live_app_id'] ?? ''),
+            'token'  => (string) ($connection[$isSandbox ? 'sandbox_token'  : 'live_token']  ?? ''),
         ];
     }
 
@@ -139,12 +169,6 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
     {
         return 'paymenthood';
     }
-
-    /**
-     * Output a self-redirecting HTML page and exit.
-     * Used instead of $app->redirect() inside com_ajax (format=raw) callbacks
-     * where response headers may already be managed by Joomla's output buffer.
-     */
 
     /**
      * Builds the Paymenthood admin panel URL for a given payment.
@@ -313,27 +337,6 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
         $this->log($trigger . ' completed. orderId=' . $orderId . ' phPaymentId=' . $phPaymentId . ' paymentState=' . $paymentState . ' newStatus=' . $newStatus);
 
         return 'changed';
-    }
-
-    private function jsRedirect(string $url, string $message = '', string $type = 'message'): never
-    {
-        $safeUrl = htmlspecialchars($url, ENT_QUOTES, 'UTF-8');
-        $jsUrl   = json_encode($url, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-
-        $msgHtml = '';
-        if ($message !== '') {
-            $colour  = $type === 'error' ? '#f8d7da' : '#d1e7dd';
-            $msgHtml = '<p style="font-family:sans-serif;padding:8px 12px;background:' . $colour . ';border-radius:4px">'
-                     . htmlspecialchars($message, ENT_QUOTES, 'UTF-8') . '</p>';
-        }
-
-        echo '<!DOCTYPE html><html><head><meta charset="utf-8">'
-           . '<meta http-equiv="refresh" content="0;url=' . $safeUrl . '">'
-           . '</head><body>' . $msgHtml
-           . '<script>window.location.replace(' . $jsUrl . ');</script>'
-           . '</body></html>';
-
-        exit;
     }
 
     private function jsDelayedRedirect(string $url, string $message, string $type = 'error', int $seconds = 1): never
@@ -961,12 +964,12 @@ HTML;
 
         // ------------------------------------------------------------------
         // Verify the incoming Bearer token Paymenthood sends in Authorization.
-        // The secret was registered via PATCH /api/apps/{appId} on activation.
+        // The secret was registered via PATCH /api/apps/{appId} when the shop was
+        // connected, and is kept with the connection.
         // ------------------------------------------------------------------
         $isSandbox     = (int) $this->params->get('sandbox', 1) === 1;
-        $webhookSecret = $isSandbox
-            ? (string) $this->params->get('sandbox_webhook_secret', '')
-            : (string) $this->params->get('live_webhook_secret', '');
+        $connection    = ConnectionStore::load();
+        $webhookSecret = (string) ($connection[$isSandbox ? 'sandbox_webhook_secret' : 'live_webhook_secret'] ?? '');
 
         $authHeader = $_SERVER['HTTP_AUTHORIZATION']
             ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION']
@@ -1130,18 +1133,20 @@ HTML;
     }
 
     // -----------------------------------------------------------------------
-    // onAjaxPaymenthood  (com_ajax OAuth callback)
+    // onAjaxPaymenthood  (com_ajax: the checkout's public actions)
     // -----------------------------------------------------------------------
 
     /**
-     * Called by Joomla's com_ajax when Paymenthood redirects the admin back
-     * after the merchant has authorised the integration.
+     * Called by Joomla's com_ajax for the two actions the checkout needs. Both are
+     * public: a buyer's browser calls them, signed in or not.
      *
-     * URL: administrator/index.php?option=com_ajax&plugin=paymenthood&group=pcp&format=raw&{csrf}=1
-     *      &licenseId={uuid}&authorizationCode={jwt}
+     * URL: index.php?option=com_ajax&plugin=paymenthood&group=pcp&format=raw&shop=phocacart&action=...
      *
-     * licenseId        — UUID used as the path param in /api/licenses/{licenseId}
-     * authorizationCode — short-lived JWT used as the Bearer token
+     * action=checkoutmethods — the available checkout methods as JSON
+     * action=pay             — creates the hosted payment and redirects the buyer to it
+     *
+     * Nothing here starts, completes or changes the shop's connection to a license.
+     * That is onAjaxPaymenthoodPhocacart(), an event of its own behind an administrator gate.
      */
     public function onAjaxPaymenthood(Event $event): void
     {
@@ -1165,11 +1170,9 @@ HTML;
 
         $action = $input->getCmd('action', '');
         if (in_array($action, ['checkoutmethods', 'pay'], true) && $shop !== 'phocacart') {
-            $this->log('Ignoring AJAX action without phocacart shop discriminator. action=' . $action . ' uri=' . Uri::getInstance()->toString(), Log::WARNING);
+            $this->log('Ignoring AJAX action without phocacart shop discriminator. action=' . $action, Log::WARNING);
             return;
         }
-
-        $this->log('Activation callback received. URI: ' . Uri::getInstance()->toString(), Log::INFO);
 
         // Public endpoint: return checkout methods as JSON (no CSRF needed — read-only API call)
         if ($action === 'checkoutmethods') {
@@ -1180,41 +1183,570 @@ HTML;
         if ($action === 'pay') {
             $this->handleAjaxPay();
         }
+    }
 
-        // CSRF check
-        if (!Session::checkToken('get')) {
-            $this->log('Activation: CSRF token mismatch — possible replay or session expired.', Log::WARNING);
-            $this->jsRedirect(
-                Uri::base() . 'index.php?option=com_plugins&view=plugins&filter[folder]=pcp',
-                Text::_('PLG_PCP_PAYMENTHOOD_ACTIVATION_CSRF_ERROR'),
-                'error'
-            );
+    // -----------------------------------------------------------------------
+    // onAjaxPaymenthoodPhocacart  (com_ajax: connect the shop to a license — administrators only)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Connects the shop to a Paymenthood license, or disconnects it.
+     *
+     * URL: administrator/index.php?option=com_ajax&group=pcp&plugin=paymenthoodphocacart&format=raw&action=...
+     *
+     * action=connect       — POST with Joomla's form token: starts a connect and sends the admin to the console
+     * action=connectreturn — GET: the one callback, where the console sends the admin back
+     * action=disconnect    — POST with Joomla's form token: removes the stored connection
+     *
+     * The event is this plugin's alone. onAjaxPaymenthood is public (the checkout calls it) and
+     * the J2Commerce Paymenthood plugin answers it too, so no connect goes through it.
+     *
+     * com_ajax serves guests, on the site and in the administrator alike, so nothing here counts
+     * on Joomla to keep a visitor out: getConnectAdmin() is the gate, and it comes before all else.
+     */
+    public function onAjaxPaymenthoodPhocacart(Event $event): void
+    {
+        $app   = Factory::getApplication();
+        $input = $app->getInput();
+
+        if ($input->getCmd('group', '') !== 'pcp') {
+            return;
         }
 
-        $licenseId         = $input->getString('licenseId', '');
-        $authorizationCode = $input->getString('authorizationCode', '');
+        $action = $input->getCmd('action', '');
 
-        $this->log('Activation: processing OAuth callback.', Log::INFO);
-
-        if ($licenseId === '') {
-            $this->log('Activation: missing licenseId in callback URL.', Log::ERROR);
-            $this->jsRedirect(
-                Uri::base() . 'index.php?option=com_plugins&view=plugins&filter[folder]=pcp',
-                Text::_('PLG_PCP_PAYMENTHOOD_ACTIVATION_MISSING_CODE'),
-                'error'
-            );
+        if (!in_array($action, ['connect', 'connectreturn', 'disconnect'], true)) {
+            return;
         }
 
-        if ($authorizationCode === '') {
-            $this->log('Activation: missing authorizationCode in callback URL.', Log::ERROR);
-            $this->jsRedirect(
-                Uri::base() . 'index.php?option=com_plugins&view=plugins&filter[folder]=pcp',
-                Text::_('PLG_PCP_PAYMENTHOOD_ACTIVATION_MISSING_CODE'),
-                'error'
-            );
+        $this->loadLanguage();
+
+        $user = $this->getConnectAdmin();
+
+        if ($user === null) {
+            $this->log('Connect: request refused, not an administrator who may edit plugins. action=' . $action, Log::WARNING);
+            $this->showConnectRefusal(Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_NOT_ALLOWED'));
+
+            return;
         }
 
-        $this->handleActivationReturn($licenseId, $authorizationCode);
+        if ($action === 'connectreturn') {
+            // The console sends the browser here by a link, so there is no form token to ask for:
+            // the state of the pending connect is what ties the return to this administrator.
+            if ($input->getMethod() !== 'GET') {
+                $this->log('Connect: return refused, not a GET request. userId=' . (int) $user->id, Log::WARNING);
+                $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RETURN'), 'error');
+
+                return;
+            }
+
+            $this->handleAjaxConnectReturn($user);
+
+            return;
+        }
+
+        // Starting a connect and disconnecting change the shop: a POST that carries Joomla's form token.
+        if ($input->getMethod() !== 'POST' || !Session::checkToken('post')) {
+            $this->log('Connect: request refused, the form token is missing or wrong. action=' . $action . ' userId=' . (int) $user->id, Log::WARNING);
+            $this->finishConnect(Text::_('JINVALID_TOKEN'), 'error');
+
+            return;
+        }
+
+        if ($action === 'connect') {
+            $this->handleAjaxConnectStart($user);
+
+            return;
+        }
+
+        $this->handleAjaxDisconnect($user);
+    }
+
+    /**
+     * The gate of the connect actions: the user, when the request is an administrator's who may
+     * edit this plugin, and null for everybody else.
+     *
+     * It asks what Joomla asks before it lets somebody save this plugin's settings: the
+     * administrator application, a signed-in user who may sign in there (core.login.admin),
+     * who may enter com_plugins (core.manage) and may edit a plugin (core.edit).
+     */
+    private function getConnectAdmin(): ?User
+    {
+        $app = Factory::getApplication();
+
+        if (!$app->isClient('administrator')) {
+            return null;
+        }
+
+        $user = $app->getIdentity();
+
+        if (!$user instanceof User || $user->guest || (int) $user->id < 1) {
+            return null;
+        }
+
+        if (
+            !$user->authorise('core.login.admin')
+            || !$user->authorise('core.manage', 'com_plugins')
+            || !$user->authorise('core.edit', 'com_plugins')
+        ) {
+            return null;
+        }
+
+        return $user;
+    }
+
+    /**
+     * Starts a connect: makes the state and the code verifier, keeps them in the administrator's
+     * session as the pending connect, and sends the browser to the console with the challenge.
+     */
+    private function handleAjaxConnectStart(User $user): void
+    {
+        $app = Factory::getApplication();
+
+        // Uri::base() is $live_site of configuration.php when that is set. Joomla has no other
+        // configured site address: without it, this is the address the administrator is using now.
+        $returnUrl = Uri::base() . self::CONNECT_AJAX_URL . '&action=connectreturn';
+
+        if (!$this->isConnectReturnUrlAllowed($returnUrl)) {
+            $this->log('Connect: not started, the administrator address is not https. userId=' . (int) $user->id, Log::WARNING);
+            $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_HTTPS_REQUIRED'), 'error');
+
+            return;
+        }
+
+        $state         = bin2hex(random_bytes(32));
+        $codeVerifier  = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+        $codeChallenge = rtrim(strtr(base64_encode(hash('sha256', $codeVerifier, true)), '+/', '-_'), '=');
+
+        // One pending connect at a time: a new start replaces an older one. The verifier stays
+        // here on the server, and leaves it only in the call that completes the connect.
+        $app->getSession()->set(self::PENDING_CONNECT_KEY, [
+            'state'         => $state,
+            'code_verifier' => $codeVerifier,
+            'user_id'       => (int) $user->id,
+            'created'       => time(),
+        ]);
+
+        $this->log('Connect: started. userId=' . (int) $user->id);
+
+        $app->redirect(
+            rtrim($this->paymenthood_panel_url, '/')
+            . '/connect?returnUrl=' . urlencode($returnUrl . '&paymenthood_state=' . $state)
+            . '&codeChallenge=' . $codeChallenge
+        );
+    }
+
+    /**
+     * The return from the console, and the only place where a connection is stored.
+     *
+     * The checks come in the order of the protocol, and each one that fails ends the request with
+     * nothing stored: the administrator gate (done by the caller), a pending connect of this
+     * administrator that is not older than 15 minutes, its state, then the license id and the code.
+     */
+    private function handleAjaxConnectReturn(User $user): void
+    {
+        $app     = Factory::getApplication();
+        $query   = $app->getInput()->get;
+        $userId  = (int) $user->id;
+        $pending = $app->getSession()->get(self::PENDING_CONNECT_KEY);
+
+        if (
+            !is_array($pending)
+            || !is_string($pending['state'] ?? null) || $pending['state'] === ''
+            || !is_string($pending['code_verifier'] ?? null) || $pending['code_verifier'] === ''
+            || (int) ($pending['user_id'] ?? 0) !== $userId
+        ) {
+            $this->log('Connect: return refused, this administrator has no pending connect. userId=' . $userId, Log::WARNING);
+            $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_NOT_PENDING'), 'error');
+
+            return;
+        }
+
+        $age = time() - (int) ($pending['created'] ?? 0);
+
+        if ($age < 0 || $age > self::PENDING_CONNECT_LIFETIME) {
+            $this->forgetPendingConnect();
+            $this->log('Connect: return refused, the pending connect has expired. userId=' . $userId, Log::WARNING);
+            $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_EXPIRED'), 'error');
+
+            return;
+        }
+
+        $state = $query->get('paymenthood_state', '', 'RAW');
+
+        if (!is_string($state) || !hash_equals($pending['state'], $state)) {
+            // The pending connect stays: an address that somebody else made must not be able to
+            // end a connect that is on its way.
+            $this->log('Connect: return refused, the state is not the pending connect\'s. userId=' . $userId, Log::WARNING);
+            $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_STATE_MISMATCH'), 'error');
+
+            return;
+        }
+
+        // This return is the pending connect's own, and uses it up whatever comes next: the
+        // verifier is read and the pending connect is gone before anything is sent to the server.
+        $codeVerifier = $pending['code_verifier'];
+        $this->forgetPendingConnect();
+
+        // The console's Cancel sends the browser back with error=access_denied and no code.
+        if ($query->getCmd('error', '') !== '') {
+            $this->log('Connect: not completed, cancelled at the console. userId=' . $userId);
+            $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_CANCELLED'), 'warning');
+
+            return;
+        }
+
+        $licenseId         = $query->get('licenseId', '', 'RAW');
+        $authorizationCode = $query->get('authorizationCode', '', 'RAW');
+
+        // The code becomes a request header: nothing but visible ASCII goes into it.
+        if (
+            !is_string($licenseId)
+            || preg_match('/^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/D', $licenseId) !== 1
+            || !is_string($authorizationCode)
+            || preg_match('/^[\x21-\x7E]{1,8192}$/D', $authorizationCode) !== 1
+        ) {
+            $this->log('Connect: return refused, no valid license id and authorization code. userId=' . $userId, Log::WARNING);
+            $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RETURN'), 'error');
+
+            return;
+        }
+
+        [$connection, $errorMessage] = $this->requestLicenseConnection($licenseId, $authorizationCode, $codeVerifier);
+
+        if ($connection === []) {
+            $this->finishConnect($errorMessage, 'error');
+
+            return;
+        }
+
+        $previous    = ConnectionStore::load();
+        $sameLicense = $previous !== [] && strcasecmp($previous['license_id'], $connection['license_id']) === 0;
+
+        // The shop's own webhook tokens: Paymenthood sends one back as "Authorization: Bearer ..."
+        // with every webhook. A token belongs to the app it was made for. The same app of the same
+        // license keeps its token, so its webhooks go on working while it is registered again;
+        // any other app gets a new one, and never a token of the license that was connected before.
+        foreach (['live', 'sandbox'] as $mode) {
+            $keepToken = $sameLicense
+                && $previous[$mode . '_app_id'] === $connection[$mode . '_app_id']
+                && $previous[$mode . '_webhook_secret'] !== '';
+
+            $connection[$mode . '_webhook_secret'] = $keepToken
+                ? $previous[$mode . '_webhook_secret']
+                : bin2hex(random_bytes(32));
+        }
+
+        // All of it at once, in place of all that was stored before. The sandbox setting is not
+        // part of it and is not touched: a connect never switches a shop between sandbox and live.
+        if (!ConnectionStore::save($connection)) {
+            $this->log('Connect: the connection could not be stored. licenseId=' . $connection['license_id'] . ' userId=' . $userId, Log::ERROR);
+            $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_SAVE_ERROR'), 'error');
+
+            return;
+        }
+
+        $this->log(
+            'Connect: completed. licenseId=' . $connection['license_id']
+            . ' liveAppId=' . $connection['live_app_id']
+            . ' sandboxAppId=' . $connection['sandbox_app_id']
+            . ($previous !== [] && !$sameLicense ? ' replacedLicenseId=' . $previous['license_id'] : '')
+            . ' userId=' . $userId
+        );
+
+        // Register the webhook auth token in Paymenthood so it includes
+        // `Authorization: Bearer {secret}` when calling the Joomla webhook URL.
+        $notRegistered = [];
+
+        foreach (['live', 'sandbox'] as $mode) {
+            $registered = $this->registerWebhookAuth(
+                $connection[$mode . '_app_id'],
+                $connection[$mode . '_token'],
+                $connection[$mode . '_webhook_secret']
+            );
+
+            if (!$registered) {
+                $notRegistered[] = Text::_($mode === 'live' ? 'PLG_PCP_PAYMENTHOOD_MODE_LIVE' : 'PLG_PCP_PAYMENTHOOD_MODE_SANDBOX');
+            }
+        }
+
+        $message = Text::sprintf('PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS', $this->describeLicense($connection));
+
+        if ($previous !== [] && !$sameLicense) {
+            $message .= ' ' . Text::sprintf('PLG_PCP_PAYMENTHOOD_CONNECT_REPLACED', $this->describeLicense($previous));
+        }
+
+        if ($notRegistered !== []) {
+            $app->enqueueMessage(Text::sprintf('PLG_PCP_PAYMENTHOOD_CONNECT_WEBHOOK_WARNING', implode(', ', $notRegistered)), 'warning');
+        }
+
+        $this->finishConnect($message);
+    }
+
+    /**
+     * Removes the stored connection: the license id and name, both app ids, both API keys, both
+     * webhook signing secrets and both webhook tokens. The plugin then takes no payments until
+     * the shop is connected again.
+     */
+    private function handleAjaxDisconnect(User $user): void
+    {
+        $previous = ConnectionStore::load();
+
+        // A connect that is on its way ends with it.
+        $this->forgetPendingConnect();
+
+        if (!ConnectionStore::clear()) {
+            $this->log('Disconnect: the stored connection could not be removed. userId=' . (int) $user->id, Log::ERROR);
+            $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_DISCONNECT_ERROR'), 'error');
+
+            return;
+        }
+
+        $this->log('Disconnect: the stored connection was removed. licenseId=' . ($previous['license_id'] ?? '(none)') . ' userId=' . (int) $user->id);
+        $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS'));
+    }
+
+    /**
+     * POST /api/licenses/{licenseId}/connections — trades the console's code and the verifier of
+     * this connect for the license and a key of each of its two apps.
+     *
+     * @return array{0: array, 1: string}  [connection, error message]; the connection is [] when there is a message
+     */
+    private function requestLicenseConnection(string $licenseId, string $authorizationCode, string $codeVerifier): array
+    {
+        $apiUrl = rtrim($this->paymenthood_payment_app_api_url, '/')
+                . '/api/licenses/' . urlencode($licenseId) . '/connections';
+
+        try {
+            $http     = HttpFactory::getHttp();
+            $response = $http->post(
+                $apiUrl,
+                json_encode(['codeVerifier' => $codeVerifier]),
+                [
+                    'Content-Type'  => 'application/json',
+                    'Accept'        => 'application/json',
+                    'Authorization' => 'Bearer ' . $authorizationCode,
+                ],
+                30
+            );
+            $httpCode = (int) $response->code;
+            $body     = (string) $response->body;
+        } catch (\Throwable $e) {
+            // A transport's message names the host at most. The code and the verifier are cut out all the same.
+            $this->log(
+                'Connect: the license API could not be reached. licenseId=' . $licenseId . ' error='
+                . str_replace([$authorizationCode, $codeVerifier], '[removed]', get_class($e) . ': ' . $e->getMessage()),
+                Log::ERROR
+            );
+
+            return [[], Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_API_UNREACHABLE')];
+        }
+
+        // The answer's body is never logged: on success it holds the API keys.
+        if ($httpCode !== 200) {
+            $this->log('Connect: the license API refused. licenseId=' . $licenseId . ' HTTP=' . $httpCode, Log::ERROR);
+
+            if ($httpCode === 401) {
+                return [[], Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_CODE_EXPIRED')];
+            }
+
+            if ($httpCode === 403) {
+                return [[], Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_REFUSED')];
+            }
+
+            if ($httpCode === 400) {
+                $errorBody = json_decode($body, true);
+                $typeName  = is_array($errorBody) ? ($errorBody['typeName'] ?? $errorBody['TypeName'] ?? '') : '';
+
+                if (is_string($typeName) && str_ends_with($typeName, 'LicenseClosedException')) {
+                    return [[], Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_LICENSE_CLOSED')];
+                }
+            }
+
+            return [[], Text::sprintf('PLG_PCP_PAYMENTHOOD_CONNECT_API_ERROR', $httpCode)];
+        }
+
+        $connection = $this->readLicenseConnection($body, $licenseId);
+
+        if ($connection === []) {
+            $this->log('Connect: the license API\'s answer is not the expected one. licenseId=' . $licenseId, Log::ERROR);
+
+            return [[], Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE')];
+        }
+
+        return [$connection, ''];
+    }
+
+    /**
+     * The connection in the license API's answer, or [] when the answer is not a whole one: the
+     * license that was asked for, with exactly one live app and one sandbox app, each with its id
+     * and its key. A part of an answer is never taken.
+     */
+    private function readLicenseConnection(string $body, string $licenseId): array
+    {
+        $data = json_decode($body, true);
+
+        if (
+            !is_array($data)
+            || !is_string($data['licenseId'] ?? null)
+            || strcasecmp($data['licenseId'], $licenseId) !== 0
+            || !is_array($data['apps'] ?? null)
+            || count($data['apps']) !== 2
+        ) {
+            return [];
+        }
+
+        $connection = [
+            'license_id'   => $data['licenseId'],
+            'license_name' => is_string($data['licenseName'] ?? null) ? $data['licenseName'] : '',
+        ];
+
+        foreach ($data['apps'] as $app) {
+            if (!is_array($app) || !is_bool($app['isSandbox'] ?? null)) {
+                return [];
+            }
+
+            $mode          = $app['isSandbox'] ? 'sandbox' : 'live';
+            $appId         = $app['appId'] ?? null;
+            $token         = $app['authorizationCode'] ?? null;
+            $signingSecret = $app['webhookSigningSecret'] ?? '';
+
+            // Refused: two apps of one kind, or an id or a key that is missing. The key becomes a
+            // request header, so nothing but visible ASCII is taken for it.
+            if (
+                isset($connection[$mode . '_app_id'])
+                || !is_string($appId) || preg_match('/^[^\x00-\x1F\x7F]{1,255}$/D', $appId) !== 1
+                || !is_string($token) || preg_match('/^[\x21-\x7E]{1,8192}$/D', $token) !== 1
+            ) {
+                return [];
+            }
+
+            $connection[$mode . '_app_id']                 = $appId;
+            $connection[$mode . '_token']                  = $token;
+            $connection[$mode . '_webhook_signing_secret'] = is_string($signingSecret) ? $signingSecret : '';
+        }
+
+        return $connection;
+    }
+
+    /**
+     * PATCH /api/apps/{appId} — tells Paymenthood which Authorization header
+     * to send when it calls the Joomla webhook URL.
+     * Paymenthood will then include: Authorization: Bearer {webhookSecret}
+     */
+    private function registerWebhookAuth(string $appId, string $token, string $webhookSecret): bool
+    {
+        $apiUrl = rtrim($this->paymenthood_payment_app_api_url, '/') . '/api/apps/' . urlencode($appId);
+
+        $payload = json_encode([
+            'webhookAuthorizationHeaderScheme'    => ['value' => 'Bearer'],
+            'webhookAuthorizationHeaderParameter' => ['value' => $webhookSecret],
+        ], JSON_UNESCAPED_SLASHES);
+
+        try {
+            $http     = HttpFactory::getHttp();
+            $response = $http->patch(
+                $apiUrl,
+                $payload,
+                [
+                    'accept'        => 'text/plain',
+                    'Content-Type'  => 'application/json',
+                    'Authorization' => 'Bearer ' . $token,
+                ],
+                15
+            );
+        } catch (\RuntimeException $e) {
+            // The key and the token are cut out of the message, should a transport ever put them there.
+            $this->log(
+                'registerWebhookAuth: failed. appId=' . $appId . ' error='
+                . str_replace([$token, $webhookSecret], '[removed]', $e->getMessage()),
+                Log::WARNING
+            );
+
+            return false;
+        }
+
+        $registered = $response->code >= 200 && $response->code < 300;
+        $this->log(
+            'registerWebhookAuth: appId=' . $appId . ' HTTP=' . $response->code . ($registered ? ' OK' : ''),
+            $registered ? Log::INFO : Log::WARNING
+        );
+
+        return $registered;
+    }
+
+    /** A license as a message names it: its name, or its id when it has no name. Escaped for HTML. */
+    private function describeLicense(array $connection): string
+    {
+        $name = (string) ($connection['license_name'] ?? '');
+
+        return htmlspecialchars($name !== '' ? $name : (string) ($connection['license_id'] ?? ''), ENT_QUOTES, 'UTF-8');
+    }
+
+    /** Takes the pending connect, and the verifier in it, out of the session. */
+    private function forgetPendingConnect(): void
+    {
+        $session = Factory::getApplication()->getSession();
+
+        // Overwritten before it is removed: the verifier is gone whichever of the two the session honours.
+        $session->set(self::PENDING_CONNECT_KEY, null);
+        $session->remove(self::PENDING_CONNECT_KEY);
+    }
+
+    /** The console takes an https address back, and http on the computer itself only. */
+    private function isConnectReturnUrlAllowed(string $url): bool
+    {
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+        $host   = strtolower((string) parse_url($url, PHP_URL_HOST));
+
+        if ($scheme === 'https') {
+            return $host !== '';
+        }
+
+        return $scheme === 'http' && ($host === 'localhost' || $host === '127.0.0.1');
+    }
+
+    /**
+     * Ends a connect action of an administrator: the message goes into Joomla's message queue and
+     * the browser to the plugin's settings, by an address that holds nothing of the connect
+     * (no license id, no code, no state).
+     */
+    private function finishConnect(string $message, string $type = 'message'): void
+    {
+        $app = Factory::getApplication();
+
+        if ($message !== '') {
+            $app->enqueueMessage($message, $type);
+        }
+
+        // plugin.edit, not the edit view itself: Joomla shows that view only to a user whose session
+        // holds the plugin's edit id, and plugin.edit gives it again when it is gone.
+        $row = ConnectionStore::getPluginRow();
+
+        $app->redirect(
+            $row
+                ? Uri::base() . 'index.php?option=com_plugins&task=plugin.edit&extension_id=' . (int) $row->extension_id
+                : Uri::base() . 'index.php?option=com_plugins&view=plugins&filter[folder]=pcp'
+        );
+    }
+
+    /**
+     * Answers a connect request that did not pass the gate: a plain page and HTTP 403. It tells
+     * nothing of the plugin (not even its id), and nothing was read, stored or changed.
+     */
+    private function showConnectRefusal(string $message): void
+    {
+        http_response_code(403);
+        header('Content-Type: text/html; charset=utf-8');
+        header('Cache-Control: no-store');
+
+        echo '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="robots" content="noindex,nofollow">'
+           . '<title>Paymenthood</title></head><body>'
+           . '<p style="font-family:sans-serif;padding:8px 12px;background:#f8d7da;border-radius:4px">'
+           . htmlspecialchars($message, ENT_QUOTES, 'UTF-8') . '</p>'
+           . '</body></html>';
+
+        Factory::getApplication()->close();
     }
 
     /**
@@ -1916,140 +2448,5 @@ HTML;
         // Redirect user to Paymenthood checkout page
         header('Location: ' . $redirectUrl);
         exit;
-    }
-
-    /**
-     * Calls GET /api/licenses/{licenseId} (Bearer: authorizationCode),
-     * parses sandbox / live licence objects, saves the four credentials.
-     */
-    private function handleActivationReturn(string $licenseId, string $authorizationCode): void
-    {
-        $app    = Factory::getApplication();
-        $apiUrl = rtrim($this->paymenthood_payment_app_api_url, '/')
-                . '/api/licenses/' . urlencode($licenseId);
-
-        $this->log('Activation: calling API — ' . $apiUrl, Log::INFO);
-
-        try {
-            $http     = HttpFactory::getHttp();
-            $response = $http->get(
-                $apiUrl,
-                [
-                    'Accept'        => 'application/json',
-                    'Authorization' => 'Bearer ' . $authorizationCode,
-                ],
-                30
-            );
-            $httpCode = $response->code;
-            $body     = (string) $response->body;
-        } catch (\RuntimeException $e) {
-            $this->log('Activation: HTTP request failed — ' . $e->getMessage(), Log::ERROR);
-            $this->jsRedirect(
-                Uri::base() . 'index.php?option=com_plugins&view=plugins&filter[folder]=pcp',
-                Text::_('PLG_PCP_PAYMENTHOOD_ACTIVATION_API_ERROR'),
-                'error'
-            );
-        }
-
-        $this->log('Activation: API response — HTTP ' . $httpCode, Log::INFO);
-        $this->log('Activation: API body — ' . substr($body, 0, 500), Log::INFO);
-
-        if ($httpCode !== 200) {
-            $this->log('Activation: API call failed. HTTP=' . $httpCode, Log::ERROR);
-            $this->jsRedirect(
-                Uri::base() . 'index.php?option=com_plugins&view=plugins&filter[folder]=pcp',
-                Text::_('PLG_PCP_PAYMENTHOOD_ACTIVATION_API_ERROR'),
-                'error'
-            );
-        }
-
-        $licenses = json_decode($body, true);
-
-        if (!is_array($licenses)) {
-            $this->log('Activation: API returned invalid JSON — ' . substr((string) $response, 0, 200), Log::ERROR);
-            $this->jsRedirect(
-                Uri::base() . 'index.php?option=com_plugins&view=plugins&filter[folder]=pcp',
-                Text::_('PLG_PCP_PAYMENTHOOD_ACTIVATION_INVALID_RESPONSE'),
-                'error'
-            );
-        }
-
-        $this->log('Activation: received ' . count($licenses) . ' license(s) from API.', Log::INFO);
-
-        $sandboxAppId = '';
-        $sandboxToken = '';
-        $liveAppId    = '';
-        $liveToken    = '';
-
-        foreach ($licenses as $license) {
-            if (!is_array($license)) {
-                continue;
-            }
-
-            $isSandboxEntry = !empty($license['isSandbox']);
-            $entryAppId     = (string) ($license['appId']             ?? '');
-            $entryToken     = (string) ($license['authorizationCode'] ?? '');
-
-            $this->log(
-                'Activation: license — isSandbox=' . ($isSandboxEntry ? 'true' : 'false')
-                . ' appId=' . $entryAppId
-                . ' token=' . ($entryToken ? '(present)' : '(empty)'),
-                Log::INFO
-            );
-
-            if ($isSandboxEntry) {
-                $sandboxAppId = $entryAppId;
-                $sandboxToken = $entryToken;
-            } else {
-                $liveAppId = $entryAppId;
-                $liveToken = $entryToken;
-            }
-        }
-
-        // Persist the four credentials in #__extensions params
-        $db    = Factory::getDbo();
-        $query = $db->getQuery(true)
-            ->select([$db->quoteName('extension_id'), $db->quoteName('params')])
-            ->from($db->quoteName('#__extensions'))
-            ->where($db->quoteName('element') . ' = ' . $db->quote('paymenthood'))
-            ->where($db->quoteName('type')    . ' = ' . $db->quote('plugin'))
-            ->where($db->quoteName('folder')  . ' = ' . $db->quote('pcp'));
-        $db->setQuery($query);
-        $row = $db->loadObject();
-
-        if (!$row) {
-            $this->log('Activation: plugin row not found in #__extensions. Is the plugin installed?', Log::ERROR);
-            $this->jsRedirect(
-                Uri::base() . 'index.php?option=com_plugins&view=plugins&filter[folder]=pcp',
-                Text::_('PLG_PCP_PAYMENTHOOD_ACTIVATION_SAVE_ERROR'),
-                'error'
-            );
-        }
-
-        $params                  = json_decode($row->params ?? '{}', true) ?: [];
-        $params['sandbox_app_id'] = $sandboxAppId;
-        $params['sandbox_token']  = $sandboxToken;
-        $params['live_app_id']    = $liveAppId;
-        $params['live_token']     = $liveToken;
-
-        $updateQuery = $db->getQuery(true)
-            ->update($db->quoteName('#__extensions'))
-            ->set($db->quoteName('params') . ' = ' . $db->quote(json_encode($params)))
-            ->where($db->quoteName('extension_id') . ' = ' . (int) $row->extension_id);
-        $db->setQuery($updateQuery);
-        $db->execute();
-
-        $this->log(
-            'Activation complete — saved to extension_id=' . (int) $row->extension_id
-            . ' liveAppId=' . $liveAppId
-            . ' sandboxAppId=' . $sandboxAppId,
-            Log::INFO
-        );
-
-        $this->jsRedirect(
-            Uri::base() . 'index.php?option=com_plugins&task=plugin.edit&extension_id=' . (int) $row->extension_id,
-            Text::_('PLG_PCP_PAYMENTHOOD_ACTIVATION_SUCCESS'),
-            'message'
-        );
     }
 }

@@ -138,6 +138,40 @@
     color: #1d4ed8;
 }
 
+.ph-card-connected-title strong {
+    overflow-wrap: anywhere;
+}
+
+/* The connected license: its id and its two app ids, as text */
+.ph-license-details {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 4px 16px;
+    max-width: 720px;
+    margin: 0 0 20px;
+    font-size: 13px;
+}
+
+.ph-license-details dt {
+    margin: 0;
+    font-weight: 600;
+    opacity: 0.75;
+}
+
+.ph-license-details dd {
+    margin: 0;
+    font-family: monospace;
+    overflow-wrap: anywhere;
+}
+
+/* "Connect to another license" and "Disconnect" */
+.ph-connect-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    max-width: 720px;
+}
+
 .ph-log-path {
     margin: 0;
     font-family: monospace;

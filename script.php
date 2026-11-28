@@ -21,6 +21,36 @@ class PlgPcpPaymenthoodInstallerScript extends InstallerScript
     public function update($parent): void
     {
         $this->ensurePaymentMethod();
+        $this->carryOverConnection();
+    }
+
+    /**
+     * Earlier versions kept the shop's connection to its Paymenthood license in the plugin's params,
+     * where the settings form was. Loading the connection moves a whole one to where it is kept now
+     * (ConnectionStore), so a connected shop goes on taking payments through the update.
+     *
+     * Should this not run, or fail, the plugin does the same on its first request: it must never
+     * stop the update.
+     */
+    private function carryOverConnection(): void
+    {
+        try {
+            $store = 'Joomla\\Plugin\\PhocacartPayment\\Paymenthood\\Helper\\ConnectionStore';
+
+            if (!class_exists($store)) {
+                $file = JPATH_PLUGINS . '/pcp/paymenthood/src/Helper/ConnectionStore.php';
+
+                if (!is_file($file)) {
+                    return;
+                }
+
+                require_once $file;
+            }
+
+            $store::load();
+        } catch (\Throwable $e) {
+            // The plugin carries the connection over itself, with its first request.
+        }
     }
 
     private function ensurePaymentMethod(): void

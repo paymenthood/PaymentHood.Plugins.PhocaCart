@@ -1,39 +1,73 @@
 <?php
 /**
- * Setup button field layout — renders Sandbox and Live gateway cards.
+ * Setup button field layout — renders the license the shop is connected to,
+ * its Sandbox and Live gateway cards, and the connect and disconnect buttons.
+ *
+ * The buttons are not submit buttons and sit in no form of their own: they are inside
+ * Joomla's settings form. setupbutton.js posts a small form of its own for them, with
+ * Joomla's form token and nothing else.
  *
  * @var array $displayData
  */
 
 defined('_JEXEC') or die;
 
-$activationError = (string) ($displayData['activationError'] ?? '');
 $refreshUrl      = htmlspecialchars((string) ($displayData['refreshUrl'] ?? ''), ENT_QUOTES, 'UTF-8');
 $isConnected     = !empty($displayData['isConnected']);
+$isEnabled       = !empty($displayData['isEnabled']);
 $isLocalhost     = !empty($displayData['isLocalhost']);
-$setupUrl        = (string) ($displayData['setupUrl'] ?? '');
+$connectUrl      = (string) ($displayData['connectUrl'] ?? '');
+$disconnectUrl   = (string) ($displayData['disconnectUrl'] ?? '');
+$formToken       = (string) ($displayData['formToken'] ?? '');
+$license         = is_array($displayData['license'] ?? null) ? $displayData['license'] : [];
 $logoLight       = (string) ($displayData['logoLight'] ?? '');
 $logoDark        = (string) ($displayData['logoDark'] ?? '');
 $apps            = is_array($displayData['apps'] ?? null) ? $displayData['apps'] : [];
 $text            = $displayData['text'] ?? [];
 
-$connectText       = (string) ($text['connect'] ?? 'Connect');
-$manageText        = (string) ($text['manage'] ?? 'Manage Gateways');
-$setupText         = (string) ($text['setup'] ?? 'Complete Setup');
-$connectedText     = (string) ($text['connected'] ?? 'Connected');
-$notConnectedText  = (string) ($text['notConnected'] ?? 'Not connected');
-$setupRequiredText = (string) ($text['setupRequired'] ?? 'Setup required');
-$sandboxText       = (string) ($text['sandbox'] ?? 'Sandbox');
-$liveText          = (string) ($text['live'] ?? 'Live');
+$connectText           = (string) ($text['connect'] ?? 'Connect');
+$connectAnotherText    = (string) ($text['connectAnother'] ?? 'Connect to another license');
+$disconnectText        = (string) ($text['disconnect'] ?? 'Disconnect');
+$disconnectConfirmText = (string) ($text['disconnectConfirm'] ?? 'Disconnect this shop?');
+$enableFirstText       = (string) ($text['enableFirst'] ?? 'Enable this plugin and save it before you connect.');
+$manageText            = (string) ($text['manage'] ?? 'Manage Gateways');
+$setupText             = (string) ($text['setup'] ?? 'Complete Setup');
+$connectedToText       = (string) ($text['connectedTo'] ?? 'Connected to license %s');
+$licenseIdText         = (string) ($text['licenseId'] ?? 'License ID');
+$liveAppIdText         = (string) ($text['liveAppId'] ?? 'Live app ID');
+$sandboxAppIdText      = (string) ($text['sandboxAppId'] ?? 'Sandbox app ID');
+$notConnectedText      = (string) ($text['notConnected'] ?? 'Not connected');
+$setupRequiredText     = (string) ($text['setupRequired'] ?? 'Setup required');
+$sandboxText           = (string) ($text['sandbox'] ?? 'Sandbox');
+$liveText              = (string) ($text['live'] ?? 'Live');
 
-$setupUrlEscaped  = htmlspecialchars($setupUrl, ENT_QUOTES, 'UTF-8');
 $logoLightEscaped = htmlspecialchars($logoLight, ENT_QUOTES, 'UTF-8');
 $logoDarkEscaped  = htmlspecialchars($logoDark, ENT_QUOTES, 'UTF-8');
+
+// What a connect button carries: where to post, and the name of Joomla's form token.
+$connectAttributes    = ' data-ph-post-url="' . htmlspecialchars($connectUrl, ENT_QUOTES, 'UTF-8') . '"'
+    . ' data-ph-token="' . htmlspecialchars($formToken, ENT_QUOTES, 'UTF-8') . '"'
+    . ($isEnabled ? '' : ' disabled');
+$disconnectAttributes = ' data-ph-post-url="' . htmlspecialchars($disconnectUrl, ENT_QUOTES, 'UTF-8') . '"'
+    . ' data-ph-token="' . htmlspecialchars($formToken, ENT_QUOTES, 'UTF-8') . '"'
+    . ' data-ph-confirm="' . htmlspecialchars($disconnectConfirmText, ENT_QUOTES, 'UTF-8') . '"'
+    . ($isEnabled ? '' : ' disabled');
+
+$licenseName         = (string) ($license['name'] ?? '');
+$licenseId           = (string) ($license['id'] ?? '');
+$licenseLiveAppId    = (string) ($license['liveAppId'] ?? '');
+$licenseSandboxAppId = (string) ($license['sandboxAppId'] ?? '');
+
+// "Connected to license {name}", the name in bold; a license without a name is named by its id.
+// A translation that lost its %s still gets the name, at its end.
+$licenseNameHtml = '<strong>' . htmlspecialchars($licenseName !== '' ? $licenseName : $licenseId, ENT_QUOTES, 'UTF-8') . '</strong>';
+$connectedToHtml = strpos($connectedToText, '%s') !== false
+    ? str_replace('%s', $licenseNameHtml, htmlspecialchars($connectedToText, ENT_QUOTES, 'UTF-8'))
+    : htmlspecialchars($connectedToText, ENT_QUOTES, 'UTF-8') . ' ' . $licenseNameHtml;
 ?>
-<?php if ($activationError !== '') : ?>
-<div class="alert alert-danger alert-dismissible fade show mb-3" role="alert">
-    <?= htmlspecialchars($activationError, ENT_QUOTES, 'UTF-8'); ?>
-    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+<?php if (!$isEnabled) : ?>
+<div class="alert alert-warning mb-3" style="max-width:720px" role="alert">
+    <?= htmlspecialchars($enableFirstText, ENT_QUOTES, 'UTF-8'); ?>
 </div>
 <?php endif; ?>
 
@@ -77,9 +111,9 @@ $logoDarkEscaped  = htmlspecialchars($logoDark, ENT_QUOTES, 'UTF-8');
         <span class="ph-card-disconnected-title"><?= htmlspecialchars($setupRequiredText, ENT_QUOTES, 'UTF-8'); ?></span>
     </div>
     <div class="card-body ph-card-disconnected-body">
-        <a href="<?= $setupUrlEscaped; ?>" class="btn btn-primary">
+        <button type="button" class="btn btn-primary ph-connect-action"<?= $connectAttributes; ?>>
             &#128279;&nbsp;<?= htmlspecialchars($connectText, ENT_QUOTES, 'UTF-8'); ?>
-        </a>
+        </button>
     </div>
 </div>
 <?php else : ?>
@@ -121,9 +155,17 @@ $renewUrl         = htmlspecialchars((string) ($displayData['renewUrl'] ?? ''), 
                 decoding="async"
             >
         </div>
-        <span class="ph-card-connected-title"><?= htmlspecialchars($connectedText, ENT_QUOTES, 'UTF-8'); ?></span>
+        <span class="ph-card-connected-title"><?= $connectedToHtml; ?></span>
     </div>
     <div class="card-body ph-card-connected-body">
+<dl class="ph-license-details">
+    <dt><?= htmlspecialchars($licenseIdText, ENT_QUOTES, 'UTF-8'); ?></dt>
+    <dd><?= htmlspecialchars($licenseId, ENT_QUOTES, 'UTF-8'); ?></dd>
+    <dt><?= htmlspecialchars($liveAppIdText, ENT_QUOTES, 'UTF-8'); ?></dt>
+    <dd><?= htmlspecialchars($licenseLiveAppId, ENT_QUOTES, 'UTF-8'); ?></dd>
+    <dt><?= htmlspecialchars($sandboxAppIdText, ENT_QUOTES, 'UTF-8'); ?></dt>
+    <dd><?= htmlspecialchars($licenseSandboxAppId, ENT_QUOTES, 'UTF-8'); ?></dd>
+</dl>
 <div class="ph-gateway-apps">
 <?php foreach ($apps as $app) : ?>
     <?php if (!is_array($app)) { continue; } ?>
@@ -188,13 +230,21 @@ $renewUrl         = htmlspecialchars((string) ($displayData['renewUrl'] ?? ''), 
                 <?= htmlspecialchars($statusText, ENT_QUOTES, 'UTF-8'); ?>
             </a>
             <?php elseif (!$appConnected) : ?>
-            <a class="btn <?= $btnClass; ?> ph-gateway-card__action" href="<?= $setupUrlEscaped; ?>">
+            <button type="button" class="btn <?= $btnClass; ?> ph-gateway-card__action ph-connect-action"<?= $connectAttributes; ?>>
                 <?= htmlspecialchars($connectText, ENT_QUOTES, 'UTF-8'); ?>
-            </a>
+            </button>
             <?php endif; ?>
         </div>
     </div>
 <?php endforeach; ?>
+</div>
+<div class="ph-connect-actions">
+    <button type="button" class="btn btn-outline-primary ph-connect-action"<?= $connectAttributes; ?>>
+        <?= htmlspecialchars($connectAnotherText, ENT_QUOTES, 'UTF-8'); ?>
+    </button>
+    <button type="button" class="btn btn-outline-danger ph-connect-action"<?= $disconnectAttributes; ?>>
+        <?= htmlspecialchars($disconnectText, ENT_QUOTES, 'UTF-8'); ?>
+    </button>
 </div>
     </div>
 </div>
