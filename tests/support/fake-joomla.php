@@ -1,8 +1,8 @@
 <?php
-// Stand-ins for the parts of Joomla that the connect code touches, for the plain-PHP checks in tests/connect-check.php:
-// the application (client, user, input, session, messages, redirect), the database (the plugin's own row of
-// #__extensions, kept in memory), the HTTP client, the log and the form token. No Joomla, no Phoca Cart, no database
-// server and no network.
+// Stand-ins for the parts of Joomla that the plugin touches, for the plain-PHP checks in tests/connect-check.php and
+// tests/webhook-order-check.php: the application (client, user, input, session, configuration, messages, redirect), the
+// database (the plugin's own row of #__extensions, kept in memory), the HTTP client, the log and the form token. No
+// Joomla, no Phoca Cart, no database server and no network.
 //
 // They do what the real ones do only as far as the plugin uses them. What Joomla itself does with a request (com_ajax,
 // its session, the Save of com_plugins) is not checked by them.
@@ -40,6 +40,12 @@ namespace PaymenthoodChecks {
         public static array $dbWrites = [];
         public static bool $dbFailsWrites = false;
 
+        /** Every query the plugin set, of any table: "select #__phocacart_orders", for one. */
+        public static array $queries = [];
+
+        /** The site's configuration (configuration.php), as the application gives it: its secret, for one. */
+        public static array $config = [];
+
         public static array $messages = [];
         public static ?string $redirect = null;
         public static bool $closed = false;
@@ -73,6 +79,8 @@ namespace PaymenthoodChecks {
             ];
             self::$dbWrites      = [];
             self::$dbFailsWrites = false;
+            self::$queries       = [];
+            self::$config        = [];
             self::$logs          = [];
             self::$httpCalls     = [];
             self::$http          = null;
@@ -148,7 +156,7 @@ namespace PaymenthoodChecks {
 
         public function get($name, $default = null)
         {
-            return $default;
+            return array_key_exists($name, World::$config) ? World::$config[$name] : $default;
         }
 
         public function enqueueMessage($message, $type = 'message'): void
@@ -394,6 +402,10 @@ namespace PaymenthoodChecks {
         {
             $this->query = $query;
 
+            if ($query instanceof FakeQuery) {
+                World::$queries[] = $query->type . ' ' . trim($query->table, '`');
+            }
+
             return $this;
         }
 
@@ -565,22 +577,37 @@ namespace Joomla\CMS\Session {
 
     use PaymenthoodChecks\World;
 
-    /** The session's data, and the form token that Joomla checks statically. */
+    /**
+     * The session's data, and the form token that Joomla checks statically. A namespace given to get() or set() goes
+     * before the name, as Joomla 4 does with it: Phoca Cart's own data is "phocaCart.infodata", for one.
+     */
     class Session
     {
         private $data = [];
 
-        public function get($name, $default = null)
+        public function get($name, $default = null, $namespace = '')
         {
-            return $this->data[$name] ?? $default;
+            return $this->data[self::named($name, $namespace)] ?? $default;
         }
 
-        public function set($name, $value = null)
+        public function set($name, $value = null, $namespace = '')
         {
+            $name              = self::named($name, $namespace);
             $old               = $this->data[$name] ?? null;
             $this->data[$name] = $value;
 
             return $old;
+        }
+
+        /** Everything the session holds, by name: what a check compares before and after a request. */
+        public function all(): array
+        {
+            return $this->data;
+        }
+
+        private static function named($name, $namespace): string
+        {
+            return (string) $namespace !== '' ? $namespace . '.' . $name : (string) $name;
         }
 
         public function has($name)

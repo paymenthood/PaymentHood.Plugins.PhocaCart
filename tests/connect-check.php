@@ -25,6 +25,7 @@ define('_JEXEC', 1);
 
 require __DIR__ . '/support/fake-joomla.php';
 require __DIR__ . '/../src/Helper/ConnectionStore.php';
+require __DIR__ . '/../src/Helper/WebhookSignature.php';
 require __DIR__ . '/../src/Extension/Paymenthood.php';
 require __DIR__ . '/../src/Field/SetupbuttonField.php';
 require __DIR__ . '/../script.php';
@@ -701,8 +702,9 @@ $webhook = ['eventData' => ['pluginname' => 'paymenthood'], 'paymentId' => 1];
 $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $connection['live_webhook_secret'];
 World::$logs = [];
 run('onPCPonPaymentWebhook', 'POST', [], [], $webhook);
-check('a webhook with the live app\'s token passes the token check in live mode', strpos(implode("\n", World::$logs), 'invalid token') === false
-    && strpos(implode("\n", World::$logs), 'empty body') !== false);
+check('a webhook with the live app\'s token passes the token check in live mode, to the check of its signature next',
+    strpos(implode("\n", World::$logs), 'invalid token') === false
+    && strpos(implode("\n", World::$logs), 'invalid signature (missing)') !== false);
 
 $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $connection['sandbox_webhook_secret'];
 World::$logs = [];
@@ -831,7 +833,9 @@ check('the next request writes nothing', invokePrivate('needsSetup') === false &
 $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer oldlivewebhooktoken';
 World::$logs = [];
 run('onPCPonPaymentWebhook', 'POST', [], [], $webhook);
-check('its webhooks pass the token check as before the update', strpos(implode("\n", World::$logs), 'invalid token') === false
+check('its webhooks pass the token check as before the update, and the log says their signatures are not checked',
+    strpos(implode("\n", World::$logs), 'invalid token') === false
+    && strpos(implode("\n", World::$logs), 'its signature is not checked') !== false
     && strpos(implode("\n", World::$logs), 'empty body') !== false);
 unset($_SERVER['HTTP_AUTHORIZATION']);
 

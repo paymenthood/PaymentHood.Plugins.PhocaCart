@@ -39,7 +39,9 @@ use Joomla\Event\Event;
 use Joomla\Event\SubscriberInterface;
 
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ConnectionStore;
+use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\OrderProof;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ProviderIconHelper;
+use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\WebhookSignature;
 
 use function array_diff_key;
 use function array_values;
@@ -88,6 +90,9 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
     // A started connect waits in the administrator's session for the return from the console, 15 minutes at most.
     private const PENDING_CONNECT_KEY      = 'plg_pcp_paymenthood_pending_connect';
     private const PENDING_CONNECT_LIFETIME = 900;
+
+    // The address parameter of the order's proof (OrderProof), which every address of a buyer's page carries.
+    private const ORDER_PROOF_PARAM = 'ph_proof';
 
     protected string $paymenthood_panel_url           = self::PANEL_URL;
     protected string $paymenthood_payment_app_api_url = self::PAYMENT_APP_API_URL;
@@ -255,6 +260,92 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
         }
 
         return true;
+    }
+
+    /** Joomla's own secret ($secret in configuration.php): the key of the orders' proofs. */
+    private function getSiteSecret(): string
+    {
+        return (string) Factory::getApplication()->get('secret', '');
+    }
+
+    /** The proof an address carries for the order (OrderProof), or '' when the site or the order has nothing to make it with. */
+    private function makeOrderProof(object $orderCommon): string
+    {
+        return OrderProof::make((int) ($orderCommon->id ?? 0), (string) ($orderCommon->order_token ?? ''), $this->getSiteSecret());
+    }
+
+    /**
+     * The order named in the address of a buyer's page, when the address carries that order's proof; null when it
+     * does not, logged with the order id and the reason, never with the proof.
+     *
+     * The session plays no part: the order is in the address so that a payment that takes long still ends on its
+     * result page after the session has ended, and the proof is what makes that address the buyer's.
+     */
+    private function getBuyersOrder(int $orderId, string $page): ?object
+    {
+        $orderCommon = (new \PhocacartOrderView())->getItemCommon($orderId);
+        $reason      = $orderCommon && isset($orderCommon->id)
+            ? OrderProof::check(
+                $orderId,
+                (string) ($orderCommon->order_token ?? ''),
+                $this->getSiteSecret(),
+                Factory::getApplication()->getInput()->get(self::ORDER_PROOF_PARAM, '', 'string')
+            )
+            : 'not_found';
+
+        if ($reason === 'valid') {
+            return $orderCommon;
+        }
+
+        $why = [
+            'no_site_secret' => 'the site has no secret ($secret in configuration.php) to check the proof of the order\'s buyer with',
+            'missing'        => 'the address carries no proof of the order\'s buyer',
+            'not_found'      => 'the order does not exist',
+            'no_order_token' => 'the order has no token to check the proof of its buyer with',
+            'wrong'          => 'the proof of the order\'s buyer in the address is wrong',
+        ];
+
+        $this->log(
+            $page . ' refused — ' . ($why[$reason] ?? $reason) . '. Nothing of the order was shown or changed. orderId=' . $orderId,
+            $reason === 'no_site_secret' ? Log::ERROR : Log::WARNING
+        );
+
+        return null;
+    }
+
+    /**
+     * The result page of an order's payment, where Paymenthood sends the buyer back: Phoca Cart's response task with
+     * the order and its proof in the address, and the error to show, if there is one.
+     */
+    private function buildResultUrl(string $baseUrl, int $orderId, string $proof, string $error = ''): string
+    {
+        return $baseUrl . 'index.php?option=com_phocacart&view=response&task=response.paymentrecieve&type=paymenthood&mid=1'
+            . ($error !== '' ? '&ph_error=' . urlencode($error) : '')
+            . '&order_id=' . $orderId . '&' . self::ORDER_PROOF_PARAM . '=' . $proof;
+    }
+
+    /**
+     * Answers a buyer's page whose address does not carry its order's proof: a plain page and HTTP 403, the same
+     * whatever the reason, so it tells nothing of the order, not even whether there is one. Nothing was paid, shown,
+     * changed or written into the session.
+     */
+    private function showPaymentLinkRefusal(): never
+    {
+        Factory::getLanguage()->load('plg_pcp_paymenthood', JPATH_PLUGINS . '/pcp/paymenthood');
+
+        http_response_code(403);
+        header('Content-Type: text/html; charset=utf-8');
+        header('Cache-Control: no-store');
+
+        echo '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="robots" content="noindex,nofollow">'
+           . '<title>Paymenthood</title></head><body>'
+           . '<p style="font-family:sans-serif;padding:8px 12px;background:#f8d7da;border-radius:4px">'
+           . htmlspecialchars(Text::_('PLG_PCP_PAYMENTHOOD_PAYMENT_LINK_INVALID'), ENT_QUOTES, 'UTF-8') . '</p>'
+           . '</body></html>';
+
+        Factory::getApplication()->close();
+
+        exit; // close() ends the request; this is for an application whose close() would return
     }
 
     /**
@@ -639,8 +730,17 @@ JS;
 
         // Build the pay URL — hosted payment will be created when user clicks "Continue to Pay"
         // orderId is embedded in the URL so the AJAX handler can identify the order
-        // even if the session is lost (e.g. page reload after a long delay).
-        $payActionUrl = $baseUrl . 'index.php?option=com_ajax&plugin=paymenthood&group=pcp&format=raw&action=pay&shop=phocacart&order_id=' . $orderId;
+        // even if the session is lost (e.g. page reload after a long delay), and the
+        // order's proof with it, without which the pay action does nothing for the order.
+        $proof        = $this->makeOrderProof($orderData['common']);
+        $payActionUrl = null;
+
+        if ($proof !== '') {
+            $payActionUrl = $baseUrl . 'index.php?option=com_ajax&plugin=paymenthood&group=pcp&format=raw&action=pay&shop=phocacart&order_id=' . $orderId
+                . '&' . self::ORDER_PROOF_PARAM . '=' . $proof;
+        } else {
+            $this->log(sprintf('[Order #%d] Payment page without a pay link: the site has no secret ($secret in configuration.php) or the order has no token, so no link can carry the proof of its buyer.', $orderId), Log::ERROR);
+        }
 
         $html = $this->buildPaymentMethodSelectionForm($checkoutMethods, $payActionUrl, $finalAmount, $currency, $orderId);
 
@@ -721,8 +821,20 @@ JS;
             return;
         }
 
+        $input = Factory::getApplication()->getInput();
+
+        // Prefer order_id from the return URL (embedded by handleAjaxPay) so the result
+        // page works even when the PHP session has expired during a long payment flow.
+        // An order named there is acted on only with its proof, checked before anything
+        // of it is shown, synced or written into the session.
+        $orderId = $input->getInt('order_id', 0);
+
+        if ($orderId > 0 && $this->getBuyersOrder($orderId, 'Result page') === null) {
+            $this->showPaymentLinkRefusal();
+        }
+
         // Handle APP_INACTIVE error — show "service unavailable" card
-        $phError = Factory::getApplication()->getInput()->getString('ph_error', '');
+        $phError = $input->getString('ph_error', '');
         if ($phError === 'inactive') {
             $message = $event->getArgument('message');
             $message['payment_nodownload'] = $this->buildServiceUnavailableCard();
@@ -730,9 +842,7 @@ JS;
             return;
         }
 
-        // Prefer order_id from the return URL (embedded by handleAjaxPay) so the result
-        // page works even when the PHP session has expired during a long payment flow.
-        $orderId = Factory::getApplication()->getInput()->getInt('order_id', 0);
+        // No order in the address: the order of the visitor's own checkout, which Phoca Cart keeps in their session.
         if ($orderId < 1) {
             $infoData = Factory::getSession()->get('infodata', [], 'phocaCart');
             $orderId  = (int) ($infoData['order_id'] ?? 0);
@@ -995,6 +1105,17 @@ HTML;
         // Read raw POST body (Paymenthood sends JSON)
         $rawBody = file_get_contents('php://input');
 
+        // ------------------------------------------------------------------
+        // Then the signature of these very bytes, made with the signing secret of the
+        // same app as the token. Nothing of the webhook is used before it is checked.
+        // ------------------------------------------------------------------
+        $signingSecret = (string) ($connection[$isSandbox ? 'sandbox_webhook_signing_secret' : 'live_webhook_signing_secret'] ?? '');
+
+        if (!$this->isWebhookSigned((string) $rawBody, $signingSecret, $isSandbox ? 'sandbox' : 'live')) {
+            http_response_code(401);
+            return;
+        }
+
         if ($rawBody === false || $rawBody === '') {
             http_response_code(400);
             $this->log('Webhook rejected — empty body.', Log::WARNING);
@@ -1087,6 +1208,57 @@ HTML;
             };
             echo json_encode(['received' => true, 'order_id' => $orderId, 'new_status' => $newStatus]);
         }
+    }
+
+    /**
+     * Whether the webhook carries the Standard Webhooks signature of its raw body, made with the app's signing
+     * secret (WebhookSignature). A refusal is one line in the log with the reason, and for a webhook signed outside
+     * the window the clocks' difference: never the secret, a header's value or the body.
+     *
+     * A shop connected by an earlier version has no signing secret: its webhooks are checked by the token alone, as
+     * before, and each of them says so in the log until the shop is connected again.
+     */
+    private function isWebhookSigned(string $rawBody, string $signingSecret, string $mode): bool
+    {
+        if ($signingSecret === '') {
+            $this->log('Webhook: its signature is not checked, as no signing secret is stored for the ' . $mode . ' app (the shop was connected by an earlier version): the token alone was checked. Connect again (Connect to another license, and choose the same license) to fetch the secret.', Log::WARNING);
+
+            return true;
+        }
+
+        $headers         = function_exists('getallheaders') ? getallheaders() : [];
+        $headers         = is_array($headers) ? $headers : [];
+        $clockDifference = null;
+
+        $result = WebhookSignature::verify(
+            WebhookSignature::header('webhook-id', $_SERVER, $headers),
+            WebhookSignature::header('webhook-timestamp', $_SERVER, $headers),
+            WebhookSignature::header('webhook-signature', $_SERVER, $headers),
+            $rawBody,
+            $signingSecret,
+            time(),
+            $clockDifference
+        );
+
+        if ($result === 'valid') {
+            return true;
+        }
+
+        $message = 'Webhook rejected — invalid signature (' . $result . '). Nothing of any order was read or changed.';
+
+        if ($result === 'outside_window') {
+            $message .= ' The shop\'s clock minus the time it was signed at is ' . $clockDifference . ' seconds, and may be '
+                . WebhookSignature::TOLERANCE_SECONDS . ' either way: check the shop\'s clock.';
+        }
+
+        if ($result === 'mismatch') {
+            $message .= ' If the ' . $mode . ' app\'s signing secret was rotated at the Paymenthood console, every webhook is refused'
+                . ' until the shop is connected again (Connect to another license, and choose the same license), which fetches the new one.';
+        }
+
+        $this->log($message, Log::WARNING);
+
+        return false;
     }
 
     // -----------------------------------------------------------------------
@@ -2077,13 +2249,14 @@ HTML;
         $isLocalhost = $this->isLocalhostUrl($uriBase)
             || ($serverHost !== '' && $this->isLocalhostUrl('http://' . $serverHost . '/'));
 
+        // Whether there is a pay URL, and not the URL: it carries the order's proof, which never goes into the log.
         $this->log(sprintf(
-            'buildPaymentMethodSelectionForm: uriBase=%s serverHost=%s isLocalhost=%s methods=%d payUrl=%s',
+            'buildPaymentMethodSelectionForm: uriBase=%s serverHost=%s isLocalhost=%s methods=%d hasPayUrl=%s',
             $uriBase,
             $serverHost,
             $isLocalhost ? 'true' : 'false',
             count($methods),
-            $payUrl ?? '(null)'
+            $payUrl !== null && $payUrl !== '' ? 'true' : 'false'
         ));
 
         $creditCardSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/><line x1="5" y1="15" x2="9" y2="15"/></svg>';
@@ -2314,7 +2487,7 @@ HTML;
      * Creates a hosted payment on demand (called when user clicks "Continue to Pay")
      * and redirects the browser to the Paymenthood checkout page.
      *
-     * URL: index.php?option=com_ajax&plugin=paymenthood&group=pcp&format=raw&action=pay
+     * URL: index.php?option=com_ajax&plugin=paymenthood&group=pcp&format=raw&action=pay&shop=phocacart&order_id=N&ph_proof=...
      */
     private function handleAjaxPay(): never
     {
@@ -2331,22 +2504,22 @@ HTML;
             exit;
         }
 
+        // ------------------------------------------------------------------
+        // Load ALL order data fresh from DB — never use session-cached values.
+        // The order is paid for only by its buyer: the pay URL carries its proof,
+        // checked before anything is done for the order.
+        // ------------------------------------------------------------------
+        $orderCommon = $this->getBuyersOrder($orderId, '[Pay]');
+
+        if ($orderCommon === null) {
+            $this->showPaymentLinkRefusal();
+        }
+
+        $proof      = $this->makeOrderProof($orderCommon);
         $creds      = $this->getActiveCredentials();
         $merchantId = $creds['app_id'];
         $token      = $creds['token'];
-
-        // ------------------------------------------------------------------
-        // Load ALL order data fresh from DB — never use session-cached values
-        // ------------------------------------------------------------------
-        $orderView   = new \PhocacartOrderView();
-        $orderCommon = $orderView->getItemCommon($orderId);
-
-        if (!$orderCommon || !isset($orderCommon->id)) {
-            $this->log('[Pay] Order #' . $orderId . ' not found in database.', Log::ERROR);
-            http_response_code(404);
-            echo 'Order not found.';
-            exit;
-        }
+        $orderView  = new \PhocacartOrderView();
 
         $orderData = [
             'common'   => $orderCommon,
@@ -2402,7 +2575,7 @@ HTML;
         }
 
         $baseUrl    = Uri::base();
-        $returnUrl  = $baseUrl . 'index.php?option=com_phocacart&view=response&task=response.paymentrecieve&type=paymenthood&mid=1&order_id=' . $orderId;
+        $returnUrl  = $this->buildResultUrl($baseUrl, $orderId, $proof);
         $webhookUrl = $baseUrl . 'index.php?option=com_phocacart&view=response&task=response.paymentwebhook&type=paymenthood&pid=' . $paymentId;
 
         $this->log(sprintf('[Pay] Creating hosted payment. Order #%d amount=%.2f %s methodId=%d', $orderId, $amount, $currency, $paymentId));
@@ -2420,15 +2593,13 @@ HTML;
         if ($redirectUrl === 'ALREADY_PAID') {
             $this->log('[Pay] Order #' . $orderId . ' already paid. Redirecting to confirmation.');
             // Order already paid (e.g., from another tab) — go to the result page
-            $resultUrl = $baseUrl . 'index.php?option=com_phocacart&view=response&task=response.paymentrecieve&type=paymenthood&mid=1&order_id=' . $orderId;
-            header('Location: ' . $resultUrl);
+            header('Location: ' . $this->buildResultUrl($baseUrl, $orderId, $proof));
             exit;
         }
 
         if ($redirectUrl === 'APP_INACTIVE') {
             $this->log('[Pay] Order #' . $orderId . ' — app inactive, showing unavailable message.', Log::WARNING);
-            $resultUrl = $baseUrl . 'index.php?option=com_phocacart&view=response&task=response.paymentrecieve&type=paymenthood&mid=1&ph_error=inactive&order_id=' . $orderId;
-            header('Location: ' . $resultUrl);
+            header('Location: ' . $this->buildResultUrl($baseUrl, $orderId, $proof, 'inactive'));
             exit;
         }
 

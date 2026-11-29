@@ -8,7 +8,7 @@ Paymenthood dashboard, and you switch providers without changing your store.
 | --- | --- |
 | Joomla | 4.x / 5.x |
 | Phoca Cart | 4.x+ |
-| PHP | 8.0+ |
+| PHP | 8.1+ |
 | Plugin | `plg_pcp_paymenthood` (group `pcp`) |
 | Namespace | `Joomla\Plugin\PhocacartPayment\Paymenthood` |
 | Version | 1.0.0 |
@@ -61,6 +61,12 @@ After the buyer pays on the Paymenthood hosted page, the plugin re-checks the
 authoritative payment state with Paymenthood before it updates the Phoca Cart order,
 so an order is only marked paid once Paymenthood confirms it server-side. A re-check on
 the buyer's return page acts as a fallback.
+
+## What the plugin checks
+
+- **Webhooks.** A webhook is acted on only with the app's webhook token and a valid Standard Webhooks signature (`webhook-id`, `webhook-timestamp`, `webhook-signature`), made with the signing secret of the same app (sandbox or live, as **Sandbox Mode** says) within 5 minutes of the shop's clock. Otherwise the plugin answers 401, touches no order, and the log says why: `missing`, `malformed`, `outside_window` (with the clocks' difference) or `mismatch`.
+- **A new signing secret.** After you rotate an app's signing secret at the Paymenthood console, its webhooks are refused until you connect again (**Connect to another license**, and choose the same license). A shop connected by an earlier version has no signing secret: its webhooks are checked by the token alone, the log says so on each one, and connecting again the same way fetches the secret.
+- **The buyer's pages.** The pay link and the result page name the order in their address, so a long payment still ends on its result page after the session has expired. The address also carries a proof made from the order's own token and the site's secret (`$secret` in `configuration.php`). Without it, or with another order's, the plugin pays for, shows, changes and remembers nothing, and the visitor sees *This payment link is not valid. Please return to the shop.* (HTTP 403). Links made by an earlier version, or before the site's secret changed, are refused; the webhook still settles their orders.
 
 ## Support
 
