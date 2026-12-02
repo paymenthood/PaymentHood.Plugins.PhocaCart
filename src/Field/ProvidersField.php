@@ -13,16 +13,13 @@ use Joomla\CMS\Http\HttpFactory;
 use Joomla\CMS\Layout\FileLayout;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Log\Log;
-use Joomla\CMS\Uri\Uri;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Extension\Paymenthood;
+use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\AssetVersion;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ProviderIconHelper;
 
 use function dirname;
-use function file_exists;
-use function filemtime;
 use function is_array;
 use function json_decode;
-use function substr;
 use function trim;
 
 class ProvidersField extends FormField
@@ -67,9 +64,9 @@ class ProvidersField extends FormField
         }
 
         $wa = Factory::getApplication()->getDocument()->getWebAssetManager();
-        $wa->registerAndUseStyle('plg.pcp.paymenthood.setupbutton', $this->getAssetUrl(self::SHARED_STYLESHEET_PATH));
-        $wa->registerAndUseStyle('plg.pcp.paymenthood.providers', $this->getAssetUrl(self::STYLESHEET_PATH));
-        $wa->registerAndUseScript('plg.pcp.paymenthood.js', $this->getAssetUrl(self::SHARED_SCRIPT_PATH));
+        $wa->registerAndUseStyle('plg.pcp.paymenthood.setupbutton', AssetVersion::url(self::SHARED_STYLESHEET_PATH));
+        $wa->registerAndUseStyle('plg.pcp.paymenthood.providers', AssetVersion::url(self::STYLESHEET_PATH));
+        $wa->registerAndUseScript('plg.pcp.paymenthood.js', AssetVersion::url(self::SHARED_SCRIPT_PATH));
         $loaded = true;
     }
 
@@ -83,14 +80,6 @@ class ProvidersField extends FormField
     private function getPluginRootPath(): string
     {
         return dirname(__DIR__, 2);
-    }
-
-    private function getAssetUrl(string $relativePath): string
-    {
-        $absolutePath = $this->getPluginRootPath() . '/' . str_replace('/', DIRECTORY_SEPARATOR, substr($relativePath, strlen('plugins/pcp/paymenthood/')));
-        $version = file_exists($absolutePath) ? (string) filemtime($absolutePath) : '1';
-
-        return Uri::root(true) . '/' . $relativePath . '?v=' . $version;
     }
 
     private function fetchAllProviders(): array

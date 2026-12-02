@@ -68,10 +68,23 @@ the buyer's return page acts as a fallback.
 - **A new signing secret.** After you rotate an app's signing secret at the Paymenthood console, its webhooks are refused until you connect again (**Connect to another project**, and choose the same project). A shop connected by an earlier version has no signing secret: its webhooks are checked by the token alone, the log says so on each one, and connecting again the same way fetches the secret.
 - **The buyer's pages.** The pay link and the result page name the order in their address, so a long payment still ends on its result page after the session has expired. The address also carries a proof made from the order's own token and the site's secret (`$secret` in `configuration.php`). Without it, or with another order's, the plugin pays for, shows, changes and remembers nothing, and the visitor sees *This payment link is not valid. Please return to the shop.* (HTTP 403). Links made by an earlier version, or before the site's secret changed, are refused; the webhook still settles their orders.
 
+## Development
+
+The plugin's own checks run with plain PHP, with no Joomla:
+
+```
+php tests/webhook-order-check.php
+php tests/connect-check.php
+php tests/asset-version-check.php
+```
+
+Every stylesheet, script and image the plugin serves gets its address from `AssetVersion::url()`, which adds the file's version (`?v=`, its time, which an install or an update writes anew), so a shop's caches and its visitors' browsers take the new files with the update. `tests/asset-version-check.php` fails when an address is written by hand.
+
 ## Support
 
 - **Email:** support@paymenthood.com
-- **Docs:** <https://docs.paymenthood.com>
+- **Installation guide:** <https://www.paymenthood.com/integrations/phoca-cart/installation/>
+- **Developers:** <https://www.paymenthood.com/developer/>
 
 ## License
 
@@ -79,11 +92,11 @@ GNU General Public License v2 or later.
 
 ## About PaymentHood
 
-[PaymentHood](https://www.paymenthood.com) is a payment orchestration platform that connects your store to 30+ payment providers through a single free, open-source plugin — with automatic routing, failover, webhook verification and server-side confirmation handled for you. Add or switch providers from a dashboard without touching code.
+[PaymentHood](https://www.paymenthood.com) is a payment orchestration platform that connects your store to 40+ payment providers through a single free, open-source plugin — with automatic routing, failover, webhook verification and server-side confirmation handled for you. Add or switch providers from a dashboard without touching code.
 
-- 🔌 **One integration, 30+ providers** — PayPal, Stripe, Adyen, Paystack, Razorpay, Binance Pay and more
+- 🔌 **One integration, 40+ providers** — PayPal, Stripe, Adyen, Paystack, Razorpay, Binance Pay and more
 - 🆓 **Free & open-source** — no per-transaction fee from PaymentHood; you pay only your provider's processing fees
 - 🔁 **Automatic routing & failover** between providers
 - 🛡️ **Signed webhooks + server-side verification** built in
 
-**Links:** [Website](https://www.paymenthood.com) · [Phoca Cart integration](https://www.paymenthood.com/integrations/phoca-cart/) · [Docs](https://docs.paymenthood.com) · [All integrations](https://www.paymenthood.com/integrations/) · [Create a free account](https://console.paymenthood.com/auth/signup)
+**Links:** [Website](https://www.paymenthood.com) · [Phoca Cart integration](https://www.paymenthood.com/integrations/phoca-cart/) · [Developers](https://www.paymenthood.com/developer/) · [All integrations](https://www.paymenthood.com/integrations/) · [Create a free account](https://www.paymenthood.com/pricing/)

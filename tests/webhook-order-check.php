@@ -27,9 +27,11 @@ if (PHP_SAPI !== 'cli') {
 
 define('_JEXEC', 1);
 define('JPATH_PLUGINS', __DIR__ . '/no-plugins-here');
+define('JPATH_ROOT', __DIR__ . '/no-site-here');
 
 require __DIR__ . '/support/fake-joomla.php';
 require __DIR__ . '/support/fake-phocacart.php';
+require __DIR__ . '/../src/Helper/AssetVersion.php';
 require __DIR__ . '/../src/Helper/ConnectionStore.php';
 require __DIR__ . '/../src/Helper/OrderProof.php';
 require __DIR__ . '/../src/Helper/ProviderIconHelper.php';

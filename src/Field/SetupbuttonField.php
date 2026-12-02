@@ -21,18 +21,15 @@ use Joomla\CMS\Log\Log;
 use Joomla\CMS\Session\Session;
 use Joomla\CMS\Uri\Uri;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Extension\Paymenthood;
+use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\AssetVersion;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ConnectionStore;
 
 use function dirname;
 use function is_array;
 use function array_key_exists;
-use function file_exists;
-use function filemtime;
 use function json_decode;
 use function json_encode;
 use function rtrim;
-use function strlen;
-use function substr;
 use function urlencode;
 
 class SetupbuttonField extends FormField
@@ -99,9 +96,8 @@ class SetupbuttonField extends FormField
         $refreshUrl = Uri::base()
             . 'index.php?option=com_plugins&view=plugin&layout=edit&extension_id=' . $extensionId . '&ph_clear=1';
 
-        $baseUrl   = Uri::root(true) . '/plugins/pcp/paymenthood/images/logos/';
-        $logoLight = $baseUrl . 'paymenthood-logo-light.png';
-        $logoDark  = $baseUrl . 'paymenthood-logo-dark.png';
+        $logoLight = AssetVersion::url('plugins/pcp/paymenthood/images/logos/paymenthood-logo-light.png');
+        $logoDark  = AssetVersion::url('plugins/pcp/paymenthood/images/logos/paymenthood-logo-dark.png');
 
         $this->loadAssets();
 
@@ -335,9 +331,9 @@ class SetupbuttonField extends FormField
         }
 
         $wa = Factory::getApplication()->getDocument()->getWebAssetManager();
-        $wa->registerAndUseStyle('plg.pcp.paymenthood.setupbutton', $this->getAssetUrl(self::STYLESHEET_PATH));
-        $wa->registerAndUseStyle('plg.pcp.paymenthood.providers', $this->getAssetUrl(self::PROVIDERS_STYLESHEET_PATH));
-        $wa->registerAndUseScript('plg.pcp.paymenthood.js', $this->getAssetUrl(self::SCRIPT_PATH));
+        $wa->registerAndUseStyle('plg.pcp.paymenthood.setupbutton', AssetVersion::url(self::STYLESHEET_PATH));
+        $wa->registerAndUseStyle('plg.pcp.paymenthood.providers', AssetVersion::url(self::PROVIDERS_STYLESHEET_PATH));
+        $wa->registerAndUseScript('plg.pcp.paymenthood.js', AssetVersion::url(self::SCRIPT_PATH));
         $loaded = true;
     }
 
@@ -346,14 +342,6 @@ class SetupbuttonField extends FormField
         $layout = new FileLayout('field.setupbutton', $this->getPluginRootPath() . '/layouts');
 
         return $layout->render($displayData);
-    }
-
-    private function getAssetUrl(string $relativePath): string
-    {
-        $absolutePath = $this->getPluginRootPath() . '/' . str_replace('/', DIRECTORY_SEPARATOR, substr($relativePath, strlen('plugins/pcp/paymenthood/')));
-        $version = file_exists($absolutePath) ? (string) filemtime($absolutePath) : '1';
-
-        return Uri::root(true) . '/' . $relativePath . '?v=' . $version;
     }
 
     /**

@@ -38,6 +38,7 @@ use Joomla\CMS\Log\Log;
 use Joomla\Event\Event;
 use Joomla\Event\SubscriberInterface;
 
+use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\AssetVersion;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ConnectionStore;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\OrderProof;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ProviderIconHelper;
@@ -2314,7 +2315,7 @@ HTML;
         $logoPng  = JPATH_PLUGINS . '/pcp/paymenthood/images/logos/paymenthood-logo-dark.png';
         $logoUrl  = is_file($logoPng)
             ? 'data:image/png;base64,' . base64_encode(file_get_contents($logoPng))
-            : htmlspecialchars(Uri::root() . 'plugins/pcp/paymenthood/images/logos/paymenthood-logo-dark.png', ENT_QUOTES, 'UTF-8');
+            : htmlspecialchars(AssetVersion::url('plugins/pcp/paymenthood/images/logos/paymenthood-logo-dark.png'), ENT_QUOTES, 'UTF-8');
 
         $css = '<style>'
             // Outer wrapper — centred, max width
