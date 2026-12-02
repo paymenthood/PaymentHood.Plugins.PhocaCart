@@ -10,6 +10,7 @@ namespace Joomla\Plugin\PhocacartPayment\Paymenthood\Field;
 
 use Joomla\CMS\Factory;
 use Joomla\CMS\Form\FormField;
+use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\AdminTheme;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\AssetVersion;
 
 use function dirname;
@@ -63,6 +64,7 @@ class LogviewerField extends FormField
         $document = Factory::getApplication()->getDocument();
         $document->addStyleSheet(AssetVersion::url(self::STYLESHEET_PATH));
         $document->addScript(AssetVersion::url(self::SCRIPT_PATH));
+        AdminTheme::register();
         $loaded = true;
     }
 

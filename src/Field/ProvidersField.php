@@ -14,6 +14,7 @@ use Joomla\CMS\Layout\FileLayout;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Log\Log;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Extension\Paymenthood;
+use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\AdminTheme;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\AssetVersion;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ProviderIconHelper;
 
@@ -67,6 +68,7 @@ class ProvidersField extends FormField
         $wa->registerAndUseStyle('plg.pcp.paymenthood.setupbutton', AssetVersion::url(self::SHARED_STYLESHEET_PATH));
         $wa->registerAndUseStyle('plg.pcp.paymenthood.providers', AssetVersion::url(self::STYLESHEET_PATH));
         $wa->registerAndUseScript('plg.pcp.paymenthood.js', AssetVersion::url(self::SHARED_SCRIPT_PATH));
+        AdminTheme::register();
         $loaded = true;
     }
 

@@ -23,8 +23,11 @@ if (PHP_SAPI !== 'cli') {
 
 define('_JEXEC', 1);
 define('JPATH_ROOT', __DIR__ . '/no-site-here');
+// Joomla 5.0, so drawing the settings also puts AdminTheme's script on the page
+define('JVERSION', '5.0.3');
 
 require __DIR__ . '/support/fake-joomla.php';
+require __DIR__ . '/../src/Helper/AdminTheme.php';
 require __DIR__ . '/../src/Helper/AssetVersion.php';
 require __DIR__ . '/../src/Helper/ConnectionStore.php';
 require __DIR__ . '/../src/Helper/WebhookSignature.php';

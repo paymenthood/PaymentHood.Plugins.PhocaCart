@@ -21,6 +21,7 @@ use Joomla\CMS\Log\Log;
 use Joomla\CMS\Session\Session;
 use Joomla\CMS\Uri\Uri;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Extension\Paymenthood;
+use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\AdminTheme;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\AssetVersion;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ConnectionStore;
 
@@ -334,6 +335,7 @@ class SetupbuttonField extends FormField
         $wa->registerAndUseStyle('plg.pcp.paymenthood.setupbutton', AssetVersion::url(self::STYLESHEET_PATH));
         $wa->registerAndUseStyle('plg.pcp.paymenthood.providers', AssetVersion::url(self::PROVIDERS_STYLESHEET_PATH));
         $wa->registerAndUseScript('plg.pcp.paymenthood.js', AssetVersion::url(self::SCRIPT_PATH));
+        AdminTheme::register();
         $loaded = true;
     }
 

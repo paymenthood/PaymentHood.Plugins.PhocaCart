@@ -1,14 +1,12 @@
 document.addEventListener('DOMContentLoaded', function () {
     var sandboxInput = document.querySelector('input[name="jform[params][sandbox]"]');
 
+    // The admin's dark theme, as the stylesheets read it: Joomla 5.1+ says it on <html> (data-bs-theme), Joomla 5.0
+    // through AdminTheme's script (data-ph-dark). The system's dark mode alone is no dark admin (Joomla 4, a light 5.1).
     var isDarkTheme = function () {
         var root = document.documentElement;
 
-        if (root.getAttribute('data-bs-theme') === 'dark' || document.body.classList.contains('joomla-color-scheme-dark')) {
-            return true;
-        }
-
-        return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        return root.getAttribute('data-bs-theme') === 'dark' || root.hasAttribute('data-ph-dark');
     };
 
     var initProviderImages = function () {

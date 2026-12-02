@@ -281,6 +281,11 @@ namespace PaymenthoodChecks {
         {
             return $this;
         }
+
+        public function addInlineScript(...$arguments): self
+        {
+            return $this;
+        }
     }
 
     /** A cache that keeps nothing: the callback is called every time. */
