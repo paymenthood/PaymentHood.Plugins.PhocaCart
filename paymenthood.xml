@@ -2,8 +2,8 @@
 <extension type="plugin" group="pcp" method="upgrade" scriptfile="script.php">
     <name>plg_pcp_paymenthood</name>
     <author>Paymenthood</author>
-    <creationDate>2026-12-01</creationDate>
-    <version>1.1.0</version>
+    <creationDate>2026-12-02</creationDate>
+    <version>1.1.1</version>
     <description>PLG_PCP_PAYMENTHOOD_XML_DESCRIPTION</description>
     <namespace path="src">Joomla\Plugin\PhocacartPayment\Paymenthood</namespace>
 
