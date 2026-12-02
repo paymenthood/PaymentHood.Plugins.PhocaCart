@@ -1,6 +1,6 @@
 <?php
 /**
- * Setup button field layout — renders the license the shop is connected to,
+ * Setup button field layout — renders the project the shop is connected to,
  * its Sandbox and Live gateway cards, and the connect and disconnect buttons.
  *
  * The buttons are not submit buttons and sit in no form of their own: they are inside
@@ -19,21 +19,21 @@ $isLocalhost     = !empty($displayData['isLocalhost']);
 $connectUrl      = (string) ($displayData['connectUrl'] ?? '');
 $disconnectUrl   = (string) ($displayData['disconnectUrl'] ?? '');
 $formToken       = (string) ($displayData['formToken'] ?? '');
-$license         = is_array($displayData['license'] ?? null) ? $displayData['license'] : [];
+$project         = is_array($displayData['project'] ?? null) ? $displayData['project'] : [];
 $logoLight       = (string) ($displayData['logoLight'] ?? '');
 $logoDark        = (string) ($displayData['logoDark'] ?? '');
 $apps            = is_array($displayData['apps'] ?? null) ? $displayData['apps'] : [];
 $text            = $displayData['text'] ?? [];
 
 $connectText           = (string) ($text['connect'] ?? 'Connect');
-$connectAnotherText    = (string) ($text['connectAnother'] ?? 'Connect to another license');
+$connectAnotherText    = (string) ($text['connectAnother'] ?? 'Connect to another project');
 $disconnectText        = (string) ($text['disconnect'] ?? 'Disconnect');
 $disconnectConfirmText = (string) ($text['disconnectConfirm'] ?? 'Disconnect this shop?');
 $enableFirstText       = (string) ($text['enableFirst'] ?? 'Enable this plugin and save it before you connect.');
 $manageText            = (string) ($text['manage'] ?? 'Manage Gateways');
 $setupText             = (string) ($text['setup'] ?? 'Complete Setup');
-$connectedToText       = (string) ($text['connectedTo'] ?? 'Connected to license %s');
-$licenseIdText         = (string) ($text['licenseId'] ?? 'License ID');
+$connectedToText       = (string) ($text['connectedTo'] ?? 'Connected to project %s');
+$projectIdText         = (string) ($text['projectId'] ?? 'Project ID');
 $liveAppIdText         = (string) ($text['liveAppId'] ?? 'Live app ID');
 $sandboxAppIdText      = (string) ($text['sandboxAppId'] ?? 'Sandbox app ID');
 $notConnectedText      = (string) ($text['notConnected'] ?? 'Not connected');
@@ -53,17 +53,17 @@ $disconnectAttributes = ' data-ph-post-url="' . htmlspecialchars($disconnectUrl,
     . ' data-ph-confirm="' . htmlspecialchars($disconnectConfirmText, ENT_QUOTES, 'UTF-8') . '"'
     . ($isEnabled ? '' : ' disabled');
 
-$licenseName         = (string) ($license['name'] ?? '');
-$licenseId           = (string) ($license['id'] ?? '');
-$licenseLiveAppId    = (string) ($license['liveAppId'] ?? '');
-$licenseSandboxAppId = (string) ($license['sandboxAppId'] ?? '');
+$projectName         = (string) ($project['name'] ?? '');
+$projectId           = (string) ($project['id'] ?? '');
+$projectLiveAppId    = (string) ($project['liveAppId'] ?? '');
+$projectSandboxAppId = (string) ($project['sandboxAppId'] ?? '');
 
-// "Connected to license {name}", the name in bold; a license without a name is named by its id.
+// "Connected to project {name}", the name in bold; a project without a name is named by its id.
 // A translation that lost its %s still gets the name, at its end.
-$licenseNameHtml = '<strong>' . htmlspecialchars($licenseName !== '' ? $licenseName : $licenseId, ENT_QUOTES, 'UTF-8') . '</strong>';
+$projectNameHtml = '<strong>' . htmlspecialchars($projectName !== '' ? $projectName : $projectId, ENT_QUOTES, 'UTF-8') . '</strong>';
 $connectedToHtml = strpos($connectedToText, '%s') !== false
-    ? str_replace('%s', $licenseNameHtml, htmlspecialchars($connectedToText, ENT_QUOTES, 'UTF-8'))
-    : htmlspecialchars($connectedToText, ENT_QUOTES, 'UTF-8') . ' ' . $licenseNameHtml;
+    ? str_replace('%s', $projectNameHtml, htmlspecialchars($connectedToText, ENT_QUOTES, 'UTF-8'))
+    : htmlspecialchars($connectedToText, ENT_QUOTES, 'UTF-8') . ' ' . $projectNameHtml;
 ?>
 <?php if (!$isEnabled) : ?>
 <div class="alert alert-warning mb-3" style="max-width:720px" role="alert">
@@ -118,21 +118,21 @@ $connectedToHtml = strpos($connectedToText, '%s') !== false
 </div>
 <?php else : ?>
 <?php
-$isLicenseExpired = !empty($displayData['isLicenseExpired']);
+$isProjectExpired = !empty($displayData['isProjectExpired']);
 $renewUrl         = htmlspecialchars((string) ($displayData['renewUrl'] ?? ''), ENT_QUOTES, 'UTF-8');
 ?>
-<?php if ($isLicenseExpired && $renewUrl !== '') : ?>
-<div class="alert alert-danger ph-license-expired d-flex align-items-start gap-3 mb-3" style="max-width:720px;border:1.5px solid #fca5a5;background:#fef2f2;border-radius:10px" role="alert">
-    <style>.ph-license-expired.alert::before{display:none!important;content:none!important}</style>
+<?php if ($isProjectExpired && $renewUrl !== '') : ?>
+<div class="alert alert-danger ph-project-expired d-flex align-items-start gap-3 mb-3" style="max-width:720px;border:1.5px solid #fca5a5;background:#fef2f2;border-radius:10px" role="alert">
+    <style>.ph-project-expired.alert::before{display:none!important;content:none!important}</style>
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;width:20px;height:20px;color:#dc2626;margin-top:2px"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
     <div>
-        <strong style="color:#991b1b">PaymentHood License Expired</strong>
+        <strong style="color:#991b1b">PaymentHood Project Expired</strong>
         <p class="mb-2" style="font-size:13px;color:#7f1d1d;margin-top:4px;line-height:1.5">
-            Your PaymentHood app is inactive. Renew the license to restore checkout and admin actions.
+            Your PaymentHood app is inactive. Renew the project to restore checkout and admin actions.
         </p>
         <a href="<?= $renewUrl; ?>" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-danger" style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;border-radius:8px">
             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-            Renew PaymentHood License
+            Renew PaymentHood Project
         </a>
     </div>
 </div>
@@ -158,13 +158,13 @@ $renewUrl         = htmlspecialchars((string) ($displayData['renewUrl'] ?? ''), 
         <span class="ph-card-connected-title"><?= $connectedToHtml; ?></span>
     </div>
     <div class="card-body ph-card-connected-body">
-<dl class="ph-license-details">
-    <dt><?= htmlspecialchars($licenseIdText, ENT_QUOTES, 'UTF-8'); ?></dt>
-    <dd><?= htmlspecialchars($licenseId, ENT_QUOTES, 'UTF-8'); ?></dd>
+<dl class="ph-project-details">
+    <dt><?= htmlspecialchars($projectIdText, ENT_QUOTES, 'UTF-8'); ?></dt>
+    <dd><?= htmlspecialchars($projectId, ENT_QUOTES, 'UTF-8'); ?></dd>
     <dt><?= htmlspecialchars($liveAppIdText, ENT_QUOTES, 'UTF-8'); ?></dt>
-    <dd><?= htmlspecialchars($licenseLiveAppId, ENT_QUOTES, 'UTF-8'); ?></dd>
+    <dd><?= htmlspecialchars($projectLiveAppId, ENT_QUOTES, 'UTF-8'); ?></dd>
     <dt><?= htmlspecialchars($sandboxAppIdText, ENT_QUOTES, 'UTF-8'); ?></dt>
-    <dd><?= htmlspecialchars($licenseSandboxAppId, ENT_QUOTES, 'UTF-8'); ?></dd>
+    <dd><?= htmlspecialchars($projectSandboxAppId, ENT_QUOTES, 'UTF-8'); ?></dd>
 </dl>
 <div class="ph-gateway-apps">
 <?php foreach ($apps as $app) : ?>

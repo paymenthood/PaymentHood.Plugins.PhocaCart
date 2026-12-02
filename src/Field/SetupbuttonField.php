@@ -1,7 +1,7 @@
 <?php
 /**
  * Custom form field — renders the Paymenthood setup card in the plugin's
- * admin settings panel: the license the shop is connected to, its two apps,
+ * admin settings panel: the project the shop is connected to, its two apps,
  * and the buttons that connect and disconnect it.
  *
  * The field only shows. It handles no callback and makes, changes or removes no connection;
@@ -87,7 +87,7 @@ class SetupbuttonField extends FormField
         $liveAppId    = (string) ($connection['live_app_id'] ?? '');
         $liveToken    = (string) ($connection['live_token'] ?? '');
 
-        // A stored connection is always a whole one: both apps of one license, or nothing.
+        // A stored connection is always a whole one: both apps of one project, or nothing.
         $sandboxConnected = $isConnected;
         $liveConnected    = $isConnected;
 
@@ -116,8 +116,8 @@ class SetupbuttonField extends FormField
         $sandboxStatus = $sandboxConnected ? $this->getAppStatus($sandboxAppId, $sandboxToken) : $noStatus;
         $liveStatus    = $liveConnected    ? $this->getAppStatus($liveAppId,    $liveToken)    : $noStatus;
 
-        // License expiration: only check the live app (skip when API unreachable)
-        $isLicenseExpired = $liveConnected
+        // Project expiration: only check the live app (skip when API unreachable)
+        $isProjectExpired = $liveConnected
             && empty($liveStatus['unreachable'])
             && empty($liveStatus['isActive']);
         $renewUrl = $liveConnected ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($liveAppId) : '';
@@ -128,16 +128,16 @@ class SetupbuttonField extends FormField
                 'isConnected'      => $isConnected,
                 'isEnabled'        => $isEnabled,
                 'isLocalhost'      => $isLocalhost,
-                'isLicenseExpired' => $isLicenseExpired,
+                'isProjectExpired' => $isProjectExpired,
                 'renewUrl'         => $renewUrl,
                 // The buttons post to these with Joomla's form token: the name of a token, which
                 // every admin form carries, and never a key, a state or a verifier.
                 'connectUrl'       => Uri::base() . Paymenthood::CONNECT_AJAX_URL . '&action=connect',
                 'disconnectUrl'    => Uri::base() . Paymenthood::CONNECT_AJAX_URL . '&action=disconnect',
                 'formToken'        => Session::getFormToken(),
-                'license'          => [
-                    'name'         => (string) ($connection['license_name'] ?? ''),
-                    'id'           => (string) ($connection['license_id'] ?? ''),
+                'project'          => [
+                    'name'         => (string) ($connection['project_name'] ?? ''),
+                    'id'           => (string) ($connection['project_id'] ?? ''),
                     'liveAppId'    => $liveAppId,
                     'sandboxAppId' => $sandboxAppId,
                 ],
@@ -167,8 +167,8 @@ class SetupbuttonField extends FormField
                     'enableFirst'       => Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_ENABLE_FIRST'),
                     'manage'            => Text::_('PLG_PCP_PAYMENTHOOD_GATEWAYS_MANAGE'),
                     'setup'             => Text::_('PLG_PCP_PAYMENTHOOD_GATEWAYS_SETUP'),
-                    'connectedTo'       => Text::_('PLG_PCP_PAYMENTHOOD_CONNECTED_TO_LICENSE'),
-                    'licenseId'         => Text::_('PLG_PCP_PAYMENTHOOD_LICENSE_ID'),
+                    'connectedTo'       => Text::_('PLG_PCP_PAYMENTHOOD_CONNECTED_TO_PROJECT'),
+                    'projectId'         => Text::_('PLG_PCP_PAYMENTHOOD_PROJECT_ID'),
                     'liveAppId'         => Text::_('PLG_PCP_PAYMENTHOOD_LIVE_APP_ID'),
                     'sandboxAppId'      => Text::_('PLG_PCP_PAYMENTHOOD_SANDBOX_APP_ID'),
                     'notConnected'      => Text::_('PLG_PCP_PAYMENTHOOD_GATEWAYS_NOT_CONNECTED'),

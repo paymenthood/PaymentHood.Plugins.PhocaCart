@@ -1,8 +1,8 @@
 <?php
 /**
- * Where the shop's connection to a Paymenthood license is kept.
+ * Where the shop's connection to a Paymenthood project is kept.
  *
- * The connection is the license id and name, both app ids, both API keys, both
+ * The connection is the project id and name, both app ids, both API keys, both
  * webhook signing secrets and the shop's own two webhook tokens. It is one JSON
  * object in the `custom_data` column of the plugin's own row in #__extensions,
  * and never in the plugin's params, because Joomla's settings form is bound to
@@ -40,7 +40,7 @@ final class ConnectionStore
 
     /** Without every one of these there is no connection. */
     private const REQUIRED_FIELDS = [
-        'license_id',
+        'project_id',
         'live_app_id',
         'live_token',
         'sandbox_app_id',
@@ -48,7 +48,7 @@ final class ConnectionStore
     ];
 
     private const OPTIONAL_FIELDS = [
-        'license_name',
+        'project_name',
         'live_webhook_signing_secret',
         'live_webhook_secret',
         'sandbox_webhook_signing_secret',
@@ -57,10 +57,10 @@ final class ConnectionStore
 
     /**
      * What earlier versions kept in the plugin's params, under the names the connection still uses.
-     * They knew no license name and no webhook signing secret.
+     * They knew no project name and no webhook signing secret.
      */
     private const LEGACY_PARAMS = [
-        'license_id',
+        'project_id',
         'live_app_id',
         'live_token',
         'live_webhook_secret',
@@ -170,9 +170,9 @@ final class ConnectionStore
     /**
      * Deals with what an earlier version left in the plugin's params, and gives the connection to use.
      *
-     * A whole connection there (the license id, both app ids and both keys, with the webhook tokens it
+     * A whole connection there (the project id, both app ids and both keys, with the webhook tokens it
      * had) is carried over as it is, all of it at once, when nothing is stored in the new place yet.
-     * Its license name is not known and stays empty. A part of a connection is not carried over.
+     * Its project name is not known and stays empty. A part of a connection is not carried over.
      * The old values go from params only after that: once the connection is in its new place, or
      * when there was nothing whole to carry.
      *
@@ -218,13 +218,13 @@ final class ConnectionStore
 
         // write() removes the old values itself, after the connection is in its new place.
         if (!self::write($legacy)) {
-            self::log('Connection: the connection of an earlier version could not be carried over. It stays in the settings and is used from there for now. licenseId=' . $legacy['license_id'], Log::ERROR);
+            self::log('Connection: the connection of an earlier version could not be carried over. It stays in the settings and is used from there for now. projectId=' . $legacy['project_id'], Log::ERROR);
 
             return $legacy;
         }
 
         self::log(
-            'Connection: carried over from an earlier version. licenseId=' . $legacy['license_id']
+            'Connection: carried over from an earlier version. projectId=' . $legacy['project_id']
             . ' liveAppId=' . $legacy['live_app_id'] . ' sandboxAppId=' . $legacy['sandbox_app_id']
         );
 

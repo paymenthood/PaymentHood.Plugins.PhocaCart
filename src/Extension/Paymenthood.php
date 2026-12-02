@@ -19,7 +19,7 @@
  * com_ajax events handled
  * -----------------------
  * onAjaxPaymenthood             – the checkout's public actions (checkoutmethods, pay)
- * onAjaxPaymenthoodphocacart    – connecting the shop to a Paymenthood license (administrators only)
+ * onAjaxPaymenthoodphocacart    – connecting the shop to a Paymenthood project (administrators only)
  */
 
 namespace Joomla\Plugin\PhocacartPayment\Paymenthood\Extension;
@@ -1221,7 +1221,7 @@ HTML;
     private function isWebhookSigned(string $rawBody, string $signingSecret, string $mode): bool
     {
         if ($signingSecret === '') {
-            $this->log('Webhook: its signature is not checked, as no signing secret is stored for the ' . $mode . ' app (the shop was connected by an earlier version): the token alone was checked. Connect again (Connect to another license, and choose the same license) to fetch the secret.', Log::WARNING);
+            $this->log('Webhook: its signature is not checked, as no signing secret is stored for the ' . $mode . ' app (the shop was connected by an earlier version): the token alone was checked. Connect again (Connect to another project, and choose the same project) to fetch the secret.', Log::WARNING);
 
             return true;
         }
@@ -1253,7 +1253,7 @@ HTML;
 
         if ($result === 'mismatch') {
             $message .= ' If the ' . $mode . ' app\'s signing secret was rotated at the Paymenthood console, every webhook is refused'
-                . ' until the shop is connected again (Connect to another license, and choose the same license), which fetches the new one.';
+                . ' until the shop is connected again (Connect to another project, and choose the same project), which fetches the new one.';
         }
 
         $this->log($message, Log::WARNING);
@@ -1317,7 +1317,7 @@ HTML;
      * action=checkoutmethods — the available checkout methods as JSON
      * action=pay             — creates the hosted payment and redirects the buyer to it
      *
-     * Nothing here starts, completes or changes the shop's connection to a license.
+     * Nothing here starts, completes or changes the shop's connection to a project.
      * That is onAjaxPaymenthoodPhocacart(), an event of its own behind an administrator gate.
      */
     public function onAjaxPaymenthood(Event $event): void
@@ -1358,11 +1358,11 @@ HTML;
     }
 
     // -----------------------------------------------------------------------
-    // onAjaxPaymenthoodPhocacart  (com_ajax: connect the shop to a license — administrators only)
+    // onAjaxPaymenthoodPhocacart  (com_ajax: connect the shop to a project — administrators only)
     // -----------------------------------------------------------------------
 
     /**
-     * Connects the shop to a Paymenthood license, or disconnects it.
+     * Connects the shop to a Paymenthood project, or disconnects it.
      *
      * URL: administrator/index.php?option=com_ajax&group=pcp&plugin=paymenthoodphocacart&format=raw&action=...
      *
@@ -1513,7 +1513,7 @@ HTML;
      *
      * The checks come in the order of the protocol, and each one that fails ends the request with
      * nothing stored: the administrator gate (done by the caller), a pending connect of this
-     * administrator that is not older than 15 minutes, its state, then the license id and the code.
+     * administrator that is not older than 15 minutes, its state, then the project id and the code.
      */
     private function handleAjaxConnectReturn(User $user): void
     {
@@ -1568,23 +1568,23 @@ HTML;
             return;
         }
 
-        $licenseId         = $query->get('licenseId', '', 'RAW');
+        $projectId         = $query->get('projectId', '', 'RAW');
         $authorizationCode = $query->get('authorizationCode', '', 'RAW');
 
         // The code becomes a request header: nothing but visible ASCII goes into it.
         if (
-            !is_string($licenseId)
-            || preg_match('/^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/D', $licenseId) !== 1
+            !is_string($projectId)
+            || preg_match('/^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/D', $projectId) !== 1
             || !is_string($authorizationCode)
             || preg_match('/^[\x21-\x7E]{1,8192}$/D', $authorizationCode) !== 1
         ) {
-            $this->log('Connect: return refused, no valid license id and authorization code. userId=' . $userId, Log::WARNING);
+            $this->log('Connect: return refused, no valid project id and authorization code. userId=' . $userId, Log::WARNING);
             $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RETURN'), 'error');
 
             return;
         }
 
-        [$connection, $errorMessage] = $this->requestLicenseConnection($licenseId, $authorizationCode, $codeVerifier);
+        [$connection, $errorMessage] = $this->requestProjectConnection($projectId, $authorizationCode, $codeVerifier);
 
         if ($connection === []) {
             $this->finishConnect($errorMessage, 'error');
@@ -1593,14 +1593,14 @@ HTML;
         }
 
         $previous    = ConnectionStore::load();
-        $sameLicense = $previous !== [] && strcasecmp($previous['license_id'], $connection['license_id']) === 0;
+        $sameProject = $previous !== [] && strcasecmp($previous['project_id'], $connection['project_id']) === 0;
 
         // The shop's own webhook tokens: Paymenthood sends one back as "Authorization: Bearer ..."
         // with every webhook. A token belongs to the app it was made for. The same app of the same
-        // license keeps its token, so its webhooks go on working while it is registered again;
-        // any other app gets a new one, and never a token of the license that was connected before.
+        // project keeps its token, so its webhooks go on working while it is registered again;
+        // any other app gets a new one, and never a token of the project that was connected before.
         foreach (['live', 'sandbox'] as $mode) {
-            $keepToken = $sameLicense
+            $keepToken = $sameProject
                 && $previous[$mode . '_app_id'] === $connection[$mode . '_app_id']
                 && $previous[$mode . '_webhook_secret'] !== '';
 
@@ -1612,17 +1612,17 @@ HTML;
         // All of it at once, in place of all that was stored before. The sandbox setting is not
         // part of it and is not touched: a connect never switches a shop between sandbox and live.
         if (!ConnectionStore::save($connection)) {
-            $this->log('Connect: the connection could not be stored. licenseId=' . $connection['license_id'] . ' userId=' . $userId, Log::ERROR);
+            $this->log('Connect: the connection could not be stored. projectId=' . $connection['project_id'] . ' userId=' . $userId, Log::ERROR);
             $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_SAVE_ERROR'), 'error');
 
             return;
         }
 
         $this->log(
-            'Connect: completed. licenseId=' . $connection['license_id']
+            'Connect: completed. projectId=' . $connection['project_id']
             . ' liveAppId=' . $connection['live_app_id']
             . ' sandboxAppId=' . $connection['sandbox_app_id']
-            . ($previous !== [] && !$sameLicense ? ' replacedLicenseId=' . $previous['license_id'] : '')
+            . ($previous !== [] && !$sameProject ? ' replacedProjectId=' . $previous['project_id'] : '')
             . ' userId=' . $userId
         );
 
@@ -1642,10 +1642,10 @@ HTML;
             }
         }
 
-        $message = Text::sprintf('PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS', $this->describeLicense($connection));
+        $message = Text::sprintf('PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS', $this->describeProject($connection));
 
-        if ($previous !== [] && !$sameLicense) {
-            $message .= ' ' . Text::sprintf('PLG_PCP_PAYMENTHOOD_CONNECT_REPLACED', $this->describeLicense($previous));
+        if ($previous !== [] && !$sameProject) {
+            $message .= ' ' . Text::sprintf('PLG_PCP_PAYMENTHOOD_CONNECT_REPLACED', $this->describeProject($previous));
         }
 
         if ($notRegistered !== []) {
@@ -1656,7 +1656,7 @@ HTML;
     }
 
     /**
-     * Removes the stored connection: the license id and name, both app ids, both API keys, both
+     * Removes the stored connection: the project id and name, both app ids, both API keys, both
      * webhook signing secrets and both webhook tokens. The plugin then takes no payments until
      * the shop is connected again.
      */
@@ -1674,20 +1674,20 @@ HTML;
             return;
         }
 
-        $this->log('Disconnect: the stored connection was removed. licenseId=' . ($previous['license_id'] ?? '(none)') . ' userId=' . (int) $user->id);
+        $this->log('Disconnect: the stored connection was removed. projectId=' . ($previous['project_id'] ?? '(none)') . ' userId=' . (int) $user->id);
         $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS'));
     }
 
     /**
-     * POST /api/licenses/{licenseId}/connections — trades the console's code and the verifier of
-     * this connect for the license and a key of each of its two apps.
+     * POST /api/projects/{projectId}/connections — trades the console's code and the verifier of
+     * this connect for the project and a key of each of its two apps.
      *
      * @return array{0: array, 1: string}  [connection, error message]; the connection is [] when there is a message
      */
-    private function requestLicenseConnection(string $licenseId, string $authorizationCode, string $codeVerifier): array
+    private function requestProjectConnection(string $projectId, string $authorizationCode, string $codeVerifier): array
     {
         $apiUrl = rtrim($this->paymenthood_payment_app_api_url, '/')
-                . '/api/licenses/' . urlencode($licenseId) . '/connections';
+                . '/api/projects/' . urlencode($projectId) . '/connections';
 
         try {
             $http     = HttpFactory::getHttp();
@@ -1706,7 +1706,7 @@ HTML;
         } catch (\Throwable $e) {
             // A transport's message names the host at most. The code and the verifier are cut out all the same.
             $this->log(
-                'Connect: the license API could not be reached. licenseId=' . $licenseId . ' error='
+                'Connect: the project API could not be reached. projectId=' . $projectId . ' error='
                 . str_replace([$authorizationCode, $codeVerifier], '[removed]', get_class($e) . ': ' . $e->getMessage()),
                 Log::ERROR
             );
@@ -1716,7 +1716,7 @@ HTML;
 
         // The answer's body is never logged: on success it holds the API keys.
         if ($httpCode !== 200) {
-            $this->log('Connect: the license API refused. licenseId=' . $licenseId . ' HTTP=' . $httpCode, Log::ERROR);
+            $this->log('Connect: the project API refused. projectId=' . $projectId . ' HTTP=' . $httpCode, Log::ERROR);
 
             if ($httpCode === 401) {
                 return [[], Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_CODE_EXPIRED')];
@@ -1730,18 +1730,18 @@ HTML;
                 $errorBody = json_decode($body, true);
                 $typeName  = is_array($errorBody) ? ($errorBody['typeName'] ?? $errorBody['TypeName'] ?? '') : '';
 
-                if (is_string($typeName) && str_ends_with($typeName, 'LicenseClosedException')) {
-                    return [[], Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_LICENSE_CLOSED')];
+                if (is_string($typeName) && str_ends_with($typeName, 'ProjectClosedException')) {
+                    return [[], Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_PROJECT_CLOSED')];
                 }
             }
 
             return [[], Text::sprintf('PLG_PCP_PAYMENTHOOD_CONNECT_API_ERROR', $httpCode)];
         }
 
-        $connection = $this->readLicenseConnection($body, $licenseId);
+        $connection = $this->readProjectConnection($body, $projectId);
 
         if ($connection === []) {
-            $this->log('Connect: the license API\'s answer is not the expected one. licenseId=' . $licenseId, Log::ERROR);
+            $this->log('Connect: the project API\'s answer is not the expected one. projectId=' . $projectId, Log::ERROR);
 
             return [[], Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE')];
         }
@@ -1750,18 +1750,18 @@ HTML;
     }
 
     /**
-     * The connection in the license API's answer, or [] when the answer is not a whole one: the
-     * license that was asked for, with exactly one live app and one sandbox app, each with its id
+     * The connection in the project API's answer, or [] when the answer is not a whole one: the
+     * project that was asked for, with exactly one live app and one sandbox app, each with its id
      * and its key. A part of an answer is never taken.
      */
-    private function readLicenseConnection(string $body, string $licenseId): array
+    private function readProjectConnection(string $body, string $projectId): array
     {
         $data = json_decode($body, true);
 
         if (
             !is_array($data)
-            || !is_string($data['licenseId'] ?? null)
-            || strcasecmp($data['licenseId'], $licenseId) !== 0
+            || !is_string($data['projectId'] ?? null)
+            || strcasecmp($data['projectId'], $projectId) !== 0
             || !is_array($data['apps'] ?? null)
             || count($data['apps']) !== 2
         ) {
@@ -1769,8 +1769,8 @@ HTML;
         }
 
         $connection = [
-            'license_id'   => $data['licenseId'],
-            'license_name' => is_string($data['licenseName'] ?? null) ? $data['licenseName'] : '',
+            'project_id'   => $data['projectId'],
+            'project_name' => is_string($data['projectName'] ?? null) ? $data['projectName'] : '',
         ];
 
         foreach ($data['apps'] as $app) {
@@ -1847,12 +1847,12 @@ HTML;
         return $registered;
     }
 
-    /** A license as a message names it: its name, or its id when it has no name. Escaped for HTML. */
-    private function describeLicense(array $connection): string
+    /** A project as a message names it: its name, or its id when it has no name. Escaped for HTML. */
+    private function describeProject(array $connection): string
     {
-        $name = (string) ($connection['license_name'] ?? '');
+        $name = (string) ($connection['project_name'] ?? '');
 
-        return htmlspecialchars($name !== '' ? $name : (string) ($connection['license_id'] ?? ''), ENT_QUOTES, 'UTF-8');
+        return htmlspecialchars($name !== '' ? $name : (string) ($connection['project_id'] ?? ''), ENT_QUOTES, 'UTF-8');
     }
 
     /** Takes the pending connect, and the verifier in it, out of the session. */
@@ -1881,7 +1881,7 @@ HTML;
     /**
      * Ends a connect action of an administrator: the message goes into Joomla's message queue and
      * the browser to the plugin's settings, by an address that holds nothing of the connect
-     * (no license id, no code, no state).
+     * (no project id, no code, no state).
      */
     private function finishConnect(string $message, string $type = 'message'): void
     {
@@ -2098,10 +2098,10 @@ HTML;
 
                 // If "already used", try to fetch the existing payment's redirectUrl
                 if ($response->code === 400) {
-                    // Detect AppInactiveException — license expired, app deactivated
+                    // Detect AppInactiveException — project expired, app deactivated
                     $errorBody = json_decode((string) $response->body, true);
                     if (is_array($errorBody) && ($errorBody['TypeName'] ?? '') === 'AppInactiveException') {
-                        $this->log(sprintf('[Order #%d] App is inactive (license expired).', $orderId), Log::WARNING);
+                        $this->log(sprintf('[Order #%d] App is inactive (project expired).', $orderId), Log::WARNING);
                         return 'APP_INACTIVE';
                     }
 

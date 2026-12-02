@@ -147,7 +147,7 @@ function proofOf(int $orderId): string
     return OrderProof::make($orderId, $orderId === ORDER_ID ? ORDER_TOKEN : OTHER_TOKEN, SITE_SECRET);
 }
 
-/** A shop connected to a license, in live mode, with two orders that wait for their payment, and a guest on the site. */
+/** A shop connected to a project, in live mode, with two orders that wait for their payment, and a guest on the site. */
 function shop(array $connection = []): void
 {
     World::reset();
@@ -159,8 +159,8 @@ function shop(array $connection = []): void
 
     World::$row->params      = '{"sandbox":"0","order_status_success":"2","order_status_pending":"1","order_status_failed":"3","order_status_cancelled":"3"}';
     World::$row->custom_data = json_encode(['paymenthood_connection' => $connection + [
-        'license_id'                     => '5f0c9a1e-2b3c-4d5e-8f90-a1b2c3d4e5f6',
-        'license_name'                   => 'Shop A',
+        'project_id'                     => '5f0c9a1e-2b3c-4d5e-8f90-a1b2c3d4e5f6',
+        'project_name'                   => 'Shop A',
         'live_app_id'                    => 'liveapp',
         'live_token'                     => 'live.key',
         'live_webhook_secret'            => LIVE_WEBHOOK_TOKEN,
@@ -502,7 +502,7 @@ check('either way', preg_match('/minus the time it was signed at is (-\d+) secon
 shop();
 webhook($body, signed($body, 'whsec_' . base64_encode(random_bytes(32)), time()));
 check('a mismatch says that a secret rotated at the console needs a new connect', strpos(logText(), 'rotated at the Paymenthood console') !== false
-    && strpos(logText(), 'Connect to another license, and choose the same license') !== false);
+    && strpos(logText(), 'Connect to another project, and choose the same project') !== false);
 
 shop();
 webhook($body, signed($body, LIVE_SIGNING_SECRET, time()), SANDBOX_WEBHOOK_TOKEN);
@@ -535,7 +535,7 @@ check('a shop connected without a signing secret: the token alone is checked, as
     && Shop::$orders[ORDER_ID]->status_id === 2);
 check('and each webhook says in the log that its signature is not checked, and that connecting again fetches the secret',
     substr_count($firstLog, 'its signature is not checked') === 1 && substr_count(logText(), 'its signature is not checked') === 1
-    && strpos($firstLog, 'Connect again (Connect to another license, and choose the same license)') !== false);
+    && strpos($firstLog, 'Connect again (Connect to another project, and choose the same project)') !== false);
 
 // ---------------------------------------------------------------------------------------------------------------------
 section('The pay address carries the order\'s proof');

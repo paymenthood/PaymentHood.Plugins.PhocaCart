@@ -226,7 +226,7 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    // Connect, "Connect to another license" and Disconnect. The buttons are inside Joomla's
+    // Connect, "Connect to another project" and Disconnect. The buttons are inside Joomla's
     // settings form, where a form of their own cannot be, so each click posts a small form
     // made here: to the plugin's own address, with Joomla's form token and nothing else.
     var connectPosted = false;

@@ -1,5 +1,5 @@
 <?php
-// Plain-PHP checks for connecting the shop to a Paymenthood license: who may start, complete and remove a connection,
+// Plain-PHP checks for connecting the shop to a Paymenthood project: who may start, complete and remove a connection,
 // what is stored and when, and what never reaches a log, a message or the settings page. No Joomla needed:
 //   php tests/connect-check.php
 // Exits 1 when an expectation fails.
@@ -32,8 +32,8 @@ require __DIR__ . '/../script.php';
 
 const CONNECT_QUERY = ['option' => 'com_ajax', 'group' => 'pcp', 'plugin' => 'paymenthoodphocacart', 'format' => 'raw'];
 const PUBLIC_QUERY  = ['option' => 'com_ajax', 'group' => 'pcp', 'plugin' => 'paymenthood', 'format' => 'raw'];
-const LICENSE_A     = '5f0c9a1e-2b3c-4d5e-8f90-a1b2c3d4e5f6';
-const LICENSE_B     = '0a1b2c3d-4e5f-4a6b-9c8d-7e6f5a4b3c2d';
+const PROJECT_A     = '5f0c9a1e-2b3c-4d5e-8f90-a1b2c3d4e5f6';
+const PROJECT_B     = '0a1b2c3d-4e5f-4a6b-9c8d-7e6f5a4b3c2d';
 
 // The public checkout action ends with exit, so it runs in a process of its own (see the end of this file).
 if (($argv[1] ?? '') === 'child-checkoutmethods') {
@@ -41,7 +41,7 @@ if (($argv[1] ?? '') === 'child-checkoutmethods') {
     World::$client = 'site';
     World::$user   = World::guest();
     World::$row->custom_data = json_encode(['paymenthood_connection' => [
-        'license_id'     => LICENSE_A,
+        'project_id'     => PROJECT_A,
         'live_app_id'    => 'liveapp',
         'live_token'     => 'live.key',
         'sandbox_app_id' => 'sandboxapp',
@@ -181,12 +181,12 @@ function settingsUrl(): string
     return World::$base . 'index.php?option=com_plugins&task=plugin.edit&extension_id=' . World::EXTENSION_ID;
 }
 
-/** The answer of POST /api/licenses/{id}/connections for a license whose apps and keys begin with $prefix. */
-function licenseAnswer(string $licenseId, string $name, string $prefix, int $issue = 1): string
+/** The answer of POST /api/projects/{id}/connections for a project whose apps and keys begin with $prefix. */
+function projectAnswer(string $projectId, string $name, string $prefix, int $issue = 1): string
 {
     return json_encode([
-        'licenseId'   => $licenseId,
-        'licenseName' => $name,
+        'projectId'   => $projectId,
+        'projectName' => $name,
         'apps'        => [
             [
                 'appId'                => $prefix . 'app',
@@ -204,7 +204,7 @@ function licenseAnswer(string $licenseId, string $name, string $prefix, int $iss
     ]);
 }
 
-/** Paymenthood's side: the license API answers $code and $body; an app's PATCH answers $patchCode. */
+/** Paymenthood's side: the project API answers $code and $body; an app's PATCH answers $patchCode. */
 function paymenthoodAnswers(int $code, string $body, int $patchCode = 200): void
 {
     World::$http = static function (string $method, string $url) use ($code, $body, $patchCode) {
@@ -221,13 +221,13 @@ function paymenthoodAnswers(int $code, string $body, int $patchCode = 200): void
 }
 
 /** A whole connect, from the button to the return from the console. */
-function connect(string $licenseId, string $answer, string $code = 'console.code.1'): void
+function connect(string $projectId, string $answer, string $code = 'console.code.1'): void
 {
     paymenthoodAnswers(200, $answer);
     start();
     $state = (string) (pending()['state'] ?? '');
     World::$httpCalls = [];
-    comeBack(['paymenthood_state' => $state, 'licenseId' => $licenseId, 'authorizationCode' => secret($code)]);
+    comeBack(['paymenthood_state' => $state, 'projectId' => $projectId, 'authorizationCode' => secret($code)]);
 }
 
 function callsOf(string $method): array
@@ -268,7 +268,7 @@ foreach ($outsiders as $who => [$client, $user]) {
     foreach (['connect', 'connectreturn', 'disconnect'] as $action) {
         // A connected shop with a connect on its way, both made by a real administrator.
         World::reset();
-        connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+        connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
         start();
         $pendingBefore = pending();
         $rowBefore     = clone World::$row;
@@ -283,7 +283,7 @@ foreach ($outsiders as $who => [$client, $user]) {
         } elseif ($action === 'disconnect') {
             $output = disconnect();
         } else {
-            $output = comeBack(['paymenthood_state' => $pendingBefore['state'], 'licenseId' => LICENSE_B, 'authorizationCode' => 'outsider.code']);
+            $output = comeBack(['paymenthood_state' => $pendingBefore['state'], 'projectId' => PROJECT_B, 'authorizationCode' => 'outsider.code']);
         }
 
         check("$who: $action is refused with a plain page", strpos($output, 'PLG_PCP_PAYMENTHOOD_CONNECT_NOT_ALLOWED') !== false
@@ -291,7 +291,7 @@ foreach ($outsiders as $who => [$client, $user]) {
         check("$who: $action reads and changes nothing", World::$httpCalls === [] && World::$dbWrites === []
             && World::$row == $rowBefore && World::$session->get(World::PENDING_KEY) === $pendingBefore);
         check("$who: $action tells nothing of the plugin", strpos($output, (string) World::EXTENSION_ID) === false
-            && strpos($output, 'extension_id') === false && strpos($output, LICENSE_A) === false);
+            && strpos($output, 'extension_id') === false && strpos($output, PROJECT_A) === false);
     }
 }
 
@@ -353,37 +353,37 @@ foreach ([
 section('The return from the console: the checks before the server is called');
 
 World::reset();
-paymenthoodAnswers(200, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
-comeBack(['paymenthood_state' => str_repeat('a', 64), 'licenseId' => LICENSE_A, 'authorizationCode' => 'code']);
+paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+comeBack(['paymenthood_state' => str_repeat('a', 64), 'projectId' => PROJECT_A, 'authorizationCode' => 'code']);
 check('a return with no pending connect is refused', messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_NOT_PENDING'
     && World::$httpCalls === [] && stored() === null && World::$redirect === settingsUrl());
 
 World::reset();
-paymenthoodAnswers(200, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 start();
 $state = pending()['state'];
 World::$user = World::administrator(8);
-comeBack(['paymenthood_state' => $state, 'licenseId' => LICENSE_A, 'authorizationCode' => 'code']);
+comeBack(['paymenthood_state' => $state, 'projectId' => PROJECT_A, 'authorizationCode' => 'code']);
 check('a pending connect of another administrator is not this one\'s', messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_NOT_PENDING'
     && World::$httpCalls === [] && stored() === null);
 
 World::reset();
-paymenthoodAnswers(200, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 start();
 $old            = pending();
 $old['created'] = time() - 901;
 World::$session->set(World::PENDING_KEY, $old);
-comeBack(['paymenthood_state' => $old['state'], 'licenseId' => LICENSE_A, 'authorizationCode' => 'code']);
+comeBack(['paymenthood_state' => $old['state'], 'projectId' => PROJECT_A, 'authorizationCode' => 'code']);
 check('a pending connect older than 15 minutes is refused and forgotten', messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_EXPIRED'
     && World::$httpCalls === [] && stored() === null && pending() === null);
 
 World::reset();
-paymenthoodAnswers(200, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 start();
 $fresh            = pending();
 $fresh['created'] = time() - 899;
 World::$session->set(World::PENDING_KEY, $fresh);
-comeBack(['paymenthood_state' => $fresh['state'], 'licenseId' => LICENSE_A, 'authorizationCode' => secret('code.in.time')]);
+comeBack(['paymenthood_state' => $fresh['state'], 'projectId' => PROJECT_A, 'authorizationCode' => secret('code.in.time')]);
 check('a pending connect just under 15 minutes old still connects', stored() !== null);
 
 foreach ([
@@ -393,42 +393,42 @@ foreach ([
     'a state in parts' => ['x'],
 ] as $what => $wrongState) {
     World::reset();
-    paymenthoodAnswers(200, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+    paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'));
     start();
     $before = pending();
-    $query  = ['licenseId' => LICENSE_A, 'authorizationCode' => 'code'] + ($wrongState === null ? [] : ['paymenthood_state' => $wrongState]);
+    $query  = ['projectId' => PROJECT_A, 'authorizationCode' => 'code'] + ($wrongState === null ? [] : ['paymenthood_state' => $wrongState]);
     comeBack($query);
     check("a return with $what is refused, and the pending connect stays", messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_STATE_MISMATCH'
         && World::$httpCalls === [] && stored() === null && World::$session->get(World::PENDING_KEY) === $before);
 }
 
 World::reset();
-paymenthoodAnswers(200, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 start();
 $before = pending();
-comeBack(['paymenthood_state' => $before['state'], 'licenseId' => LICENSE_A, 'authorizationCode' => 'code'], 'POST');
+comeBack(['paymenthood_state' => $before['state'], 'projectId' => PROJECT_A, 'authorizationCode' => 'code'], 'POST');
 check('a return that is not a GET is refused', messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RETURN'
     && World::$httpCalls === [] && stored() === null);
 
 World::reset();
-paymenthoodAnswers(200, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 start();
 comeBack(['paymenthood_state' => pending()['state'], 'error' => 'access_denied']);
 check('Cancel at the console ends the connect and stores nothing', messageKeys() === 'warning:PLG_PCP_PAYMENTHOOD_CONNECT_CANCELLED'
     && World::$httpCalls === [] && stored() === null && pending() === null);
 
 foreach ([
-    'no license id'                    => ['authorizationCode' => 'code'],
-    'a license id that is not a GUID'  => ['licenseId' => 'my-license', 'authorizationCode' => 'code'],
-    'a GUID with a line break'         => ['licenseId' => LICENSE_A . "\n", 'authorizationCode' => 'code'],
-    'a license id in parts'            => ['licenseId' => [LICENSE_A], 'authorizationCode' => 'code'],
-    'no code'                          => ['licenseId' => LICENSE_A],
-    'an empty code'                    => ['licenseId' => LICENSE_A, 'authorizationCode' => ''],
-    'a code with a line break'         => ['licenseId' => LICENSE_A, 'authorizationCode' => "code\r\nX-Injected: 1"],
-    'a code with a space'              => ['licenseId' => LICENSE_A, 'authorizationCode' => 'co de'],
+    'no project id'                    => ['authorizationCode' => 'code'],
+    'a project id that is not a GUID'  => ['projectId' => 'my-project', 'authorizationCode' => 'code'],
+    'a GUID with a line break'         => ['projectId' => PROJECT_A . "\n", 'authorizationCode' => 'code'],
+    'a project id in parts'            => ['projectId' => [PROJECT_A], 'authorizationCode' => 'code'],
+    'no code'                          => ['projectId' => PROJECT_A],
+    'an empty code'                    => ['projectId' => PROJECT_A, 'authorizationCode' => ''],
+    'a code with a line break'         => ['projectId' => PROJECT_A, 'authorizationCode' => "code\r\nX-Injected: 1"],
+    'a code with a space'              => ['projectId' => PROJECT_A, 'authorizationCode' => 'co de'],
 ] as $what => $query) {
     World::reset();
-    paymenthoodAnswers(200, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+    paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'));
     start();
     comeBack(['paymenthood_state' => pending()['state']] + $query);
     check("a return with $what is refused, and uses the pending connect up", messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RETURN'
@@ -440,19 +440,19 @@ section('A connect that succeeds');
 
 World::reset();
 World::$row->params = '{"sandbox":"0","order_status_success":"5"}';
-paymenthoodAnswers(200, licenseAnswer(LICENSE_A, 'Shop <A>', 'a'));
+paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop <A>', 'a'));
 start();
 $pending = pending();
 World::$httpCalls = [];
 World::$dbWrites  = [];
-$returnQuery = ['paymenthood_state' => $pending['state'], 'licenseId' => LICENSE_A, 'authorizationCode' => secret('console.code.A')];
+$returnQuery = ['paymenthood_state' => $pending['state'], 'projectId' => PROJECT_A, 'authorizationCode' => secret('console.code.A')];
 comeBack($returnQuery);
 $connection = stored();
 $post       = callsOf('POST');
 $patches    = callsOf('PATCH');
 
-check('the server is called once, at the license\'s connections', count($post) === 1
-    && $post[0]['url'] === 'https://appapi.paymenthood.com/api/licenses/' . LICENSE_A . '/connections');
+check('the server is called once, at the project\'s connections', count($post) === 1
+    && $post[0]['url'] === 'https://appapi.paymenthood.com/api/projects/' . PROJECT_A . '/connections');
 check('with the code as the bearer token and JSON both ways', count($post) === 1
     && ($post[0]['headers']['Authorization'] ?? '') === 'Bearer console.code.A'
     && ($post[0]['headers']['Content-Type'] ?? '') === 'application/json'
@@ -462,7 +462,7 @@ check('and the verifier of this connect in its body', count($post) === 1
 check('the pending connect was gone before the server was called', count($post) === 1 && $post[0]['pendingConnect'] === null
     && pending() === null);
 check('the whole answer is stored, and nothing else of a connection', $connection !== null
-    && $connection['license_id'] === LICENSE_A && $connection['license_name'] === 'Shop <A>'
+    && $connection['project_id'] === PROJECT_A && $connection['project_name'] === 'Shop <A>'
     && $connection['live_app_id'] === 'aapp' && $connection['live_token'] === 'a.live.key1'
     && $connection['live_webhook_signing_secret'] === 'whsec_a_live'
     && $connection['sandbox_app_id'] === 'aapp_sandbox' && $connection['sandbox_token'] === 'a.sandbox.key1'
@@ -485,7 +485,7 @@ check('the apps are told only after the connection is stored', array_search('PAT
     && World::$dbWrites === ['custom_data']);
 check('the settings are not written: the sandbox switch stays as it was', World::$row->params === '{"sandbox":"0","order_status_success":"5"}');
 check('the browser is left at the clean settings address', World::$redirect === settingsUrl());
-check('with the license named in the message, escaped', messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop &lt;A&gt;)');
+check('with the project named in the message, escaped', messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop &lt;A&gt;)');
 
 World::$httpCalls = [];
 comeBack($returnQuery);
@@ -493,62 +493,62 @@ check('the same return a second time connects nothing', messageKeys() === 'error
     && World::$httpCalls === [] && stored() === $connection);
 
 World::reset();
-connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 check('a first connect leaves the sandbox switch at its default', World::$row->params === '{"sandbox":"1","order_status_success":"2"}'
     && World::$dbWrites === ['custom_data']);
 
 World::reset();
-connect(LICENSE_A, json_encode(['licenseId' => strtoupper(LICENSE_A), 'licenseName' => '', 'apps' => json_decode(licenseAnswer(LICENSE_A, '', 'a'), true)['apps']]));
-check('a license without a name is named by its id', stored() !== null && stored()['license_name'] === ''
-    && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(' . strtoupper(LICENSE_A) . ')');
+connect(PROJECT_A, json_encode(['projectId' => strtoupper(PROJECT_A), 'projectName' => '', 'apps' => json_decode(projectAnswer(PROJECT_A, '', 'a'), true)['apps']]));
+check('a project without a name is named by its id', stored() !== null && stored()['project_name'] === ''
+    && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(' . strtoupper(PROJECT_A) . ')');
 
 // ---------------------------------------------------------------------------------------------------------------------
 section('A connect that fails after the server was asked: nothing is stored, and what was stored before stays');
 
-$apps = json_decode(licenseAnswer(LICENSE_B, 'Shop B', 'b'), true)['apps'];
+$apps = json_decode(projectAnswer(PROJECT_B, 'Shop B', 'b'), true)['apps'];
 
 $refusals = [
     'the code has run out (401)'            => [401, '', 'PLG_PCP_PAYMENTHOOD_CONNECT_CODE_EXPIRED'],
     'the code is not this connect\'s (403)' => [403, '', 'PLG_PCP_PAYMENTHOOD_CONNECT_REFUSED'],
-    'the license is closed (400)'           => [400, '{"typeName":"PaymentHood.Services.Exceptions.LicenseClosedException","message":"closed"}', 'PLG_PCP_PAYMENTHOOD_CONNECT_LICENSE_CLOSED'],
+    'the project is closed (400)'           => [400, '{"typeName":"PaymentHood.Services.Exceptions.ProjectClosedException","message":"closed"}', 'PLG_PCP_PAYMENTHOOD_CONNECT_PROJECT_CLOSED'],
     'another 400'                           => [400, '{"typeName":"ArgumentException"}', 'PLG_PCP_PAYMENTHOOD_CONNECT_API_ERROR(400)'],
     'a server error (500)'                  => [500, 'oops', 'PLG_PCP_PAYMENTHOOD_CONNECT_API_ERROR(500)'],
     'an answer that is not JSON'            => [200, 'OK', 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an answer for another license'         => [200, licenseAnswer(LICENSE_A, 'Shop A', 'b'), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an answer without the license id'      => [200, json_encode(['licenseName' => 'Shop B', 'apps' => $apps]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an answer with one app'                => [200, json_encode(['licenseId' => LICENSE_B, 'licenseName' => 'Shop B', 'apps' => [$apps[0]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an answer with two live apps'          => [200, json_encode(['licenseId' => LICENSE_B, 'licenseName' => 'Shop B', 'apps' => [$apps[0], $apps[0]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an answer with three apps'             => [200, json_encode(['licenseId' => LICENSE_B, 'licenseName' => 'Shop B', 'apps' => [$apps[0], $apps[1], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an app without an id'                  => [200, json_encode(['licenseId' => LICENSE_B, 'licenseName' => 'Shop B', 'apps' => [['appId' => ''] + $apps[0], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an app without a key'                  => [200, json_encode(['licenseId' => LICENSE_B, 'licenseName' => 'Shop B', 'apps' => [$apps[0], array_diff_key($apps[1], ['authorizationCode' => 1])]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'a key with a line break'               => [200, json_encode(['licenseId' => LICENSE_B, 'licenseName' => 'Shop B', 'apps' => [['authorizationCode' => "key\r\nX: 1"] + $apps[0], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an app whose kind is not true or false' => [200, json_encode(['licenseId' => LICENSE_B, 'licenseName' => 'Shop B', 'apps' => [['isSandbox' => 'false'] + $apps[0], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an answer for another project'         => [200, projectAnswer(PROJECT_A, 'Shop A', 'b'), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an answer without the project id'      => [200, json_encode(['projectName' => 'Shop B', 'apps' => $apps]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an answer with one app'                => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an answer with two live apps'          => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0], $apps[0]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an answer with three apps'             => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0], $apps[1], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an app without an id'                  => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [['appId' => ''] + $apps[0], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an app without a key'                  => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0], array_diff_key($apps[1], ['authorizationCode' => 1])]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'a key with a line break'               => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [['authorizationCode' => "key\r\nX: 1"] + $apps[0], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an app whose kind is not true or false' => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [['isSandbox' => 'false'] + $apps[0], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
 ];
 
 foreach ($refusals as $what => [$code, $body, $message]) {
     World::reset();
-    connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+    connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
     $before = World::$row->custom_data;
     paymenthoodAnswers($code, $body);
     start();
     $state = pending()['state'];
     World::$httpCalls = [];
     World::$dbWrites  = [];
-    comeBack(['paymenthood_state' => $state, 'licenseId' => LICENSE_B, 'authorizationCode' => secret('console.code.B')]);
+    comeBack(['paymenthood_state' => $state, 'projectId' => PROJECT_B, 'authorizationCode' => secret('console.code.B')]);
     check("$what: the message says so", messageKeys() === 'error:' . $message && World::$redirect === settingsUrl());
     check("$what: nothing is stored and no app is told", World::$row->custom_data === $before && World::$dbWrites === []
         && count(World::$httpCalls) === 1 && pending() === null);
 }
 
 World::reset();
-connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 $before = World::$row->custom_data;
 World::$http = static function () {
     return new RuntimeException('Could not resolve host: appapi.paymenthood.com');
 };
 start();
 $state = pending()['state'];
-comeBack(['paymenthood_state' => $state, 'licenseId' => LICENSE_B, 'authorizationCode' => secret('console.code.B')]);
+comeBack(['paymenthood_state' => $state, 'projectId' => PROJECT_B, 'authorizationCode' => secret('console.code.B')]);
 check('the server cannot be reached: the message says so, nothing is stored', messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_API_UNREACHABLE'
     && World::$row->custom_data === $before && pending() === null);
 
@@ -560,54 +560,54 @@ $verifier = pending()['code_verifier'];
 World::$http = static function (string $method, string $url, $body, array $headers) {
     return new RuntimeException('failed: ' . $headers['Authorization'] . ' ' . $body);
 };
-comeBack(['paymenthood_state' => $state, 'licenseId' => LICENSE_B, 'authorizationCode' => secret('console.code.leaky')]);
+comeBack(['paymenthood_state' => $state, 'projectId' => PROJECT_B, 'authorizationCode' => secret('console.code.leaky')]);
 check('a transport error that quotes the request is logged without the code and the verifier',
     strpos(implode("\n", World::$logs), 'console.code.leaky') === false && strpos(implode("\n", World::$logs), $verifier) === false
     && strpos(implode("\n", World::$logs), '[removed]') !== false);
 
 World::reset();
-connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 $before = World::$row->custom_data;
-paymenthoodAnswers(200, licenseAnswer(LICENSE_B, 'Shop B', 'b'));
+paymenthoodAnswers(200, projectAnswer(PROJECT_B, 'Shop B', 'b'));
 start();
 $state = pending()['state'];
 World::$httpCalls     = [];
 World::$dbFailsWrites = true;
-comeBack(['paymenthood_state' => $state, 'licenseId' => LICENSE_B, 'authorizationCode' => secret('console.code.B')]);
+comeBack(['paymenthood_state' => $state, 'projectId' => PROJECT_B, 'authorizationCode' => secret('console.code.B')]);
 check('the database refuses the write: the message says so, and no app is told', messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_SAVE_ERROR'
     && World::$row->custom_data === $before && callsOf('PATCH') === []);
 
 World::reset();
-paymenthoodAnswers(200, licenseAnswer(LICENSE_A, 'Shop A', 'a'), 500);
+paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'), 500);
 start();
-comeBack(['paymenthood_state' => pending()['state'], 'licenseId' => LICENSE_A, 'authorizationCode' => secret('console.code.A')]);
+comeBack(['paymenthood_state' => pending()['state'], 'projectId' => PROJECT_A, 'authorizationCode' => secret('console.code.A')]);
 check('an app that cannot be told its webhook token: connected, with a warning', stored() !== null
     && messageKeys() === 'warning:PLG_PCP_PAYMENTHOOD_CONNECT_WEBHOOK_WARNING(PLG_PCP_PAYMENTHOOD_MODE_LIVE, PLG_PCP_PAYMENTHOOD_MODE_SANDBOX)'
         . ' | message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop A)');
 
 // ---------------------------------------------------------------------------------------------------------------------
-section('Connecting again, and connecting to another license');
+section('Connecting again, and connecting to another project');
 
 World::reset();
-connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop A', 'a', 1));
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a', 1));
 $first = stored();
-connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop A renamed', 'a', 2), 'console.code.2');
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A renamed', 'a', 2), 'console.code.2');
 $again   = stored();
 $patches = callsOf('PATCH');
-check('the same license again is connected, not skipped: its new keys and name are stored', $again !== null
-    && $again['live_token'] === 'a.live.key2' && $again['sandbox_token'] === 'a.sandbox.key2' && $again['license_name'] === 'Shop A renamed');
+check('the same project again is connected, not skipped: its new keys and name are stored', $again !== null
+    && $again['live_token'] === 'a.live.key2' && $again['sandbox_token'] === 'a.sandbox.key2' && $again['project_name'] === 'Shop A renamed');
 check('its apps keep their webhook tokens, and are told them again with the new keys', $again !== null
     && $again['live_webhook_secret'] === $first['live_webhook_secret'] && $again['sandbox_webhook_secret'] === $first['sandbox_webhook_secret']
     && count($patches) === 2 && $patches[0]['headers']['Authorization'] === 'Bearer a.live.key2'
     && json_decode((string) $patches[0]['body'], true)['webhookAuthorizationHeaderParameter']['value'] === $first['live_webhook_secret']);
-check('and the message names no license that was replaced', messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop A renamed)');
+check('and the message names no project that was replaced', messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop A renamed)');
 
-connect(LICENSE_B, licenseAnswer(LICENSE_B, 'Shop B', 'b'), 'console.code.3');
+connect(PROJECT_B, projectAnswer(PROJECT_B, 'Shop B', 'b'), 'console.code.3');
 $other   = stored();
 $patches = callsOf('PATCH');
-check('another license replaces the connection whole', $other !== null && $other['license_id'] === LICENSE_B
+check('another project replaces the connection whole', $other !== null && $other['project_id'] === PROJECT_B
     && $other['live_app_id'] === 'bapp' && $other['sandbox_app_id'] === 'bapp_sandbox' && $other['live_token'] === 'b.live.key1');
-check('its apps get new webhook tokens, never those of the license before', $other !== null
+check('its apps get new webhook tokens, never those of the project before', $other !== null
     && !in_array($other['live_webhook_secret'], [$first['live_webhook_secret'], $first['sandbox_webhook_secret']], true)
     && !in_array($other['sandbox_webhook_secret'], [$first['live_webhook_secret'], $first['sandbox_webhook_secret']], true)
     && json_decode((string) $patches[0]['body'], true)['webhookAuthorizationHeaderParameter']['value'] === $other['live_webhook_secret']);
@@ -615,15 +615,15 @@ check('its apps get new webhook tokens, never those of the license before', $oth
 $leftovers = array_filter(array_merge(array_values($first), array_values($again)), static function (string $value): bool {
     return $value !== '' && strpos((string) World::$row->custom_data, $value) !== false;
 });
-check('nothing of the license before is left beside it', $leftovers === []);
-check('and the message says which license it replaced', messageKeys()
+check('nothing of the project before is left beside it', $leftovers === []);
+check('and the message says which project it replaced', messageKeys()
     === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop B) PLG_PCP_PAYMENTHOOD_CONNECT_REPLACED(Shop A renamed)');
 
 // ---------------------------------------------------------------------------------------------------------------------
 section('Disconnecting');
 
 World::reset();
-connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 $first = stored();
 start();
 World::$httpCalls = [];
@@ -639,12 +639,12 @@ World::request('GET');
 check('the plugin then has no app and no key to take a payment with', invokePrivate('needsSetup') === true
     && invokePrivate('getActiveCredentials') === ['app_id' => '', 'token' => '']);
 
-connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop A', 'a'), 'console.code.4');
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'), 'console.code.4');
 check('connecting after a disconnect makes new webhook tokens', stored() !== null
     && stored()['live_webhook_secret'] !== $first['live_webhook_secret']);
 
 World::reset();
-connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 $before = World::$row->custom_data;
 World::$dbFailsWrites = true;
 disconnect();
@@ -654,7 +654,7 @@ check('the database refuses the write: still connected, and the message says so'
 // ---------------------------------------------------------------------------------------------------------------------
 section('The public com_ajax event connects nothing');
 
-// The hole of the old flow: a visitor with the form token of their own session, a license of their own and its code.
+// The hole of the old flow: a visitor with the form token of their own session, a project of their own and its code.
 foreach ([
     'a guest on the site'                 => ['site', World::guest()],
     'a guest in the administrator'        => ['administrator', World::guest()],
@@ -662,7 +662,7 @@ foreach ([
 ] as $who => [$client, $user]) {
     foreach ([[], ['shop' => 'phocacart'], ['action' => 'connect'], ['action' => 'connectreturn'], ['action' => 'disconnect']] as $extra) {
         World::reset();
-        connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+        connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
         start();
         $pendingBefore = pending();
         $rowBefore     = clone World::$row;
@@ -670,12 +670,12 @@ foreach ([
         World::$dbWrites  = [];
         World::$client    = $client;
         World::$user      = $user;
-        paymenthoodAnswers(200, licenseAnswer(LICENSE_B, 'A visitor\'s license', 'b'));
+        paymenthoodAnswers(200, projectAnswer(PROJECT_B, 'A visitor\'s project', 'b'));
 
         $output = run('onAjaxPaymenthood', 'GET', PUBLIC_QUERY + $extra + [
             World::FORM_TOKEN   => '1',
             'paymenthood_state' => $pendingBefore['state'],
-            'licenseId'         => LICENSE_B,
+            'projectId'         => PROJECT_B,
             'authorizationCode' => 'visitor.code',
         ]);
 
@@ -689,7 +689,7 @@ foreach ([
 section('Payments and webhooks use the stored connection');
 
 World::reset();
-connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 $connection = stored();
 World::request('GET');
 check('sandbox mode takes the sandbox app and its key', invokePrivate('getActiveCredentials') === ['app_id' => 'aapp_sandbox', 'token' => 'a.sandbox.key1']
@@ -732,7 +732,7 @@ check('the checkout\'s public action still answers, with the stored sandbox app 
 section('The settings page shows the connection and holds nothing secret');
 
 World::reset();
-connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop <b>A</b>', 'a'));
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop <b>A</b>', 'a'));
 $connection = stored();
 World::request('GET');
 World::$httpCalls = [];
@@ -740,11 +740,11 @@ World::$dbWrites  = [];
 $page = (new SetupbuttonField())->getInput();
 $outputs[] = $page;
 
-check('it says which license the shop is connected to, the name escaped', strpos($page, 'PLG_PCP_PAYMENTHOOD_CONNECTED_TO_LICENSE') !== false
+check('it says which project the shop is connected to, the name escaped', strpos($page, 'PLG_PCP_PAYMENTHOOD_CONNECTED_TO_PROJECT') !== false
     && strpos($page, 'Shop &lt;b&gt;A&lt;/b&gt;') !== false && strpos($page, 'Shop <b>A</b>') === false);
-check('with the license id and both app ids as text', strpos($page, '<dd>' . LICENSE_A . '</dd>') !== false
+check('with the project id and both app ids as text', strpos($page, '<dd>' . PROJECT_A . '</dd>') !== false
     && strpos($page, '<dd>aapp</dd>') !== false && strpos($page, '<dd>aapp_sandbox</dd>') !== false);
-check('with a button for another license and one to disconnect, which post with the form token', substr_count($page, 'action=connect"') === 1
+check('with a button for another project and one to disconnect, which post with the form token', substr_count($page, 'action=connect"') === 1
     && substr_count($page, 'action=disconnect"') === 1 && substr_count($page, 'data-ph-token="' . World::FORM_TOKEN . '"') === 2
     && strpos($page, 'PLG_PCP_PAYMENTHOOD_CONNECT_ANOTHER') !== false && strpos($page, 'PLG_PCP_PAYMENTHOOD_DISCONNECT_CONFIRM') !== false);
 check('with the links to both apps at the console', strpos($page, 'href="https://console.paymenthood.com/aapp"') !== false
@@ -758,7 +758,7 @@ World::reset();
 World::request('GET');
 $page = (new SetupbuttonField())->getInput();
 check('a shop that is not connected gets the Connect button alone', substr_count($page, 'action=connect"') === 1
-    && strpos($page, 'action=disconnect') === false && strpos($page, 'PLG_PCP_PAYMENTHOOD_CONNECTED_TO_LICENSE') === false
+    && strpos($page, 'action=disconnect') === false && strpos($page, 'PLG_PCP_PAYMENTHOOD_CONNECTED_TO_PROJECT') === false
     && strpos($page, ' disabled') === false && pending() === null);
 
 World::reset();
@@ -778,14 +778,14 @@ foreach ($manifest->xpath('//field') as $field) {
 }
 
 check('the settings form has no hidden field and none for a part of the connection', $hidden === 0
-    && array_intersect($fieldNames, ['license_id', 'license_name', 'sandbox_app_id', 'sandbox_token', 'live_app_id', 'live_token',
+    && array_intersect($fieldNames, ['project_id', 'project_name', 'sandbox_app_id', 'sandbox_token', 'live_app_id', 'live_token',
         'sandbox_webhook_secret', 'live_webhook_secret', 'sandbox_webhook_signing_secret', 'live_webhook_signing_secret']) === []);
 
 // ---------------------------------------------------------------------------------------------------------------------
 section('An update of the plugin: a connection that an earlier version kept in the settings');
 
 $oldConnection = [
-    'license_id'             => LICENSE_B,
+    'project_id'             => PROJECT_B,
     'sandbox_app_id'         => 'oldapp_sandbox',
     'sandbox_token'          => secret('old.sandbox.key'),
     'live_app_id'            => 'oldapp',
@@ -796,8 +796,8 @@ $oldConnection = [
 $settings     = ['sandbox' => '0', 'order_status_success' => '5'];
 $settingsJson = '{"sandbox":"0","order_status_success":"5"}';
 $carriedOver  = [
-    'license_id'                     => LICENSE_B,
-    'license_name'                   => '',
+    'project_id'                     => PROJECT_B,
+    'project_name'                   => '',
     'live_app_id'                    => 'oldapp',
     'live_token'                     => 'old.live.key',
     'live_webhook_signing_secret'    => '',
@@ -822,7 +822,7 @@ World::$client = 'site';
 World::$user   = World::guest();
 check('the first request after the update finds the shop connected, with its own app and key', invokePrivate('getActiveCredentials')
     === ['app_id' => 'oldapp', 'token' => 'old.live.key']);
-check('the whole connection is in its new place, its license name empty', stored() == $carriedOver && count(stored()) === 10);
+check('the whole connection is in its new place, its project name empty', stored() == $carriedOver && count(stored()) === 10);
 check('the old values left the settings only after that, and the settings themselves stayed', World::$dbWrites === ['custom_data', 'params']
     && World::$row->params === $settingsJson);
 
@@ -843,34 +843,34 @@ unset($_SERVER['HTTP_AUTHORIZATION']);
 updatedShop($settings + ['merchant_id' => 'a-setting-of-a-still-older-version'], $oldConnection);
 $page = (new SetupbuttonField())->getInput();
 $outputs[] = $page;
-check('the settings page shows it by its license id alone, as its name is not known', strpos($page, 'PLG_PCP_PAYMENTHOOD_CONNECTED_TO_LICENSE <strong>'
-    . LICENSE_B . '</strong>') !== false && strpos($page, '<dd>' . LICENSE_B . '</dd>') !== false && strpos($page, '<dd>oldapp</dd>') !== false);
+check('the settings page shows it by its project id alone, as its name is not known', strpos($page, 'PLG_PCP_PAYMENTHOOD_CONNECTED_TO_PROJECT <strong>'
+    . PROJECT_B . '</strong>') !== false && strpos($page, '<dd>' . PROJECT_B . '</dd>') !== false && strpos($page, '<dd>oldapp</dd>') !== false);
 check('and the page neither keeps the old values in the settings nor puts them back', stored() == $carriedOver && World::$row->params === $settingsJson);
 
-connect(LICENSE_B, licenseAnswer(LICENSE_B, 'Shop B', 'old'), 'console.code.5');
+connect(PROJECT_B, projectAnswer(PROJECT_B, 'Shop B', 'old'), 'console.code.5');
 check('connecting it again keeps the webhook tokens its apps already send, and learns its name', stored() !== null
     && stored()['live_webhook_secret'] === 'oldlivewebhooktoken' && stored()['sandbox_webhook_secret'] === 'oldsandboxwebhooktoken'
-    && stored()['license_name'] === 'Shop B' && stored()['live_token'] === 'old.live.key1');
+    && stored()['project_name'] === 'Shop B' && stored()['live_token'] === 'old.live.key1');
 
 updatedShop($settings, array_diff_key($oldConnection, ['sandbox_webhook_secret' => 1, 'live_webhook_secret' => 1]));
 check('a connection whose webhook tokens a Save had dropped is carried over without them', invokePrivate('needsSetup') === false
     && stored() == ['live_webhook_secret' => '', 'sandbox_webhook_secret' => ''] + $carriedOver);
-connect(LICENSE_B, licenseAnswer(LICENSE_B, 'Shop B', 'old'), 'console.code.6');
+connect(PROJECT_B, projectAnswer(PROJECT_B, 'Shop B', 'old'), 'console.code.6');
 check('connecting it again then gives its apps webhook tokens', stored() !== null
     && preg_match('/^[0-9a-f]{64}$/D', stored()['live_webhook_secret']) === 1 && preg_match('/^[0-9a-f]{64}$/D', stored()['sandbox_webhook_secret']) === 1);
 
 foreach ([
-    'no license id'        => array_diff_key($oldConnection, ['license_id' => 1]),
+    'no project id'        => array_diff_key($oldConnection, ['project_id' => 1]),
     'a key missing'        => array_diff_key($oldConnection, ['live_token' => 1]),
     'an empty app id'      => ['sandbox_app_id' => ''] + $oldConnection,
-    'the license id alone' => ['license_id' => LICENSE_B],
+    'the project id alone' => ['project_id' => PROJECT_B],
 ] as $what => $kept) {
     updatedShop($settings, $kept);
     check("a part of a connection ($what) is not carried over but removed, and the settings stay", invokePrivate('needsSetup') === true
         && World::$row->custom_data === '' && World::$dbWrites === ['params'] && World::$row->params === $settingsJson);
 }
 
-updatedShop($settings, ['license_id' => '', 'sandbox_app_id' => '', 'sandbox_token' => '', 'live_app_id' => '', 'live_token' => '']);
+updatedShop($settings, ['project_id' => '', 'sandbox_app_id' => '', 'sandbox_token' => '', 'live_app_id' => '', 'live_token' => '']);
 check('a shop that was never connected loses the empty values, without a word in the log', invokePrivate('needsSetup') === true
     && World::$row->params === $settingsJson && World::$logs === []);
 
@@ -885,7 +885,7 @@ check('and the connection is carried over once the database takes it', invokePri
     && World::$row->params === $settingsJson);
 
 World::reset();
-connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop A', 'a'));
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 $current = World::$row->custom_data;
 World::$row->params = json_encode($settings + $oldConnection);
 World::$dbWrites    = [];
@@ -900,11 +900,11 @@ check('a disconnect right after the update removes it for good: the old values d
     && World::$row->custom_data === '' && World::$row->params === $settingsJson);
 
 updatedShop($settings, $oldConnection);
-connect(LICENSE_A, licenseAnswer(LICENSE_A, 'Shop A', 'a'), 'console.code.7');
-check('a connect to another license right after the update replaces it whole', stored() !== null && stored()['license_id'] === LICENSE_A
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'), 'console.code.7');
+check('a connect to another project right after the update replaces it whole', stored() !== null && stored()['project_id'] === PROJECT_A
     && strpos(World::$row->custom_data, 'oldapp') === false && strpos(World::$row->custom_data, 'oldlivewebhooktoken') === false
     && World::$row->params === $settingsJson
-    && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop A) PLG_PCP_PAYMENTHOOD_CONNECT_REPLACED(' . LICENSE_B . ')');
+    && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop A) PLG_PCP_PAYMENTHOOD_CONNECT_REPLACED(' . PROJECT_B . ')');
 
 updatedShop($settings, $oldConnection);
 (new PlgPcpPaymenthoodInstallerScript())->update(null);

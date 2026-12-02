@@ -25,7 +25,7 @@ class PlgPcpPaymenthoodInstallerScript extends InstallerScript
     }
 
     /**
-     * Earlier versions kept the shop's connection to its Paymenthood license in the plugin's params,
+     * Earlier versions kept the shop's connection to its Paymenthood project in the plugin's params,
      * where the settings form was. Loading the connection moves a whole one to where it is kept now
      * (ConnectionStore), so a connected shop goes on taking payments through the update.
      *

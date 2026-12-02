@@ -27,7 +27,7 @@
             <fieldset name="basic" label="PLG_PCP_PAYMENTHOOD_FIELDSET_BASIC"
                 addfieldprefix="Joomla\Plugin\PhocacartPayment\Paymenthood\Field">
 
-                <!-- The connection to a Paymenthood license (ids, API keys, webhook secrets) is not a
+                <!-- The connection to a Paymenthood project (ids, API keys, webhook secrets) is not a
                      setting and has no field here: it is kept outside params (ConnectionStore), so it
                      is never in this form's HTML and a Save cannot drop it. -->
 
@@ -44,7 +44,7 @@
                     <option value="0">JNO</option>
                 </field>
 
-                <!-- The connected license and the connect / disconnect buttons — rendered by SetupbuttonField -->
+                <!-- The connected project and the connect / disconnect buttons — rendered by SetupbuttonField -->
                 <field
                     name="setup_button"
                     type="Setupbutton"
