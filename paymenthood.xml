@@ -112,4 +112,8 @@
             </fieldset>
         </fields>
     </config>
+
+    <updateservers>
+        <server type="extension" priority="1" name="PaymentHood">https://www.paymenthood.com/updates/joomla/plg_pcp_paymenthood.xml</server>
+    </updateservers>
 </extension>

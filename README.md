@@ -76,9 +76,20 @@ The plugin's own checks run with plain PHP, with no Joomla:
 php tests/webhook-order-check.php
 php tests/connect-check.php
 php tests/asset-version-check.php
+php tests/manifest-check.php
 ```
 
 Every stylesheet, script and image the plugin serves gets its address from `AssetVersion::url()`, which adds the file's version (`?v=`, its time, which an install or an update writes anew), so a shop's caches and its visitors' browsers take the new files with the update. `tests/asset-version-check.php` fails when an address is written by hand.
+
+## Releasing
+
+A release raises `<version>` in `paymenthood.xml` and the table above, tags the commit `v<version>` and attaches the plugin's zip, `paymenthood-phocacart.zip`, to its GitHub release; the zip is the tagged files without `tests/`:
+
+```
+git archive --format=zip -o paymenthood-phocacart.zip v<version> -- . ':(exclude).git*' ':(exclude)tests'
+```
+
+Joomla learns of the release from the update server the manifest names, <https://www.paymenthood.com/updates/joomla/plg_pcp_paymenthood.xml>. The website builds it from `_data/integrations/phoca-cart.yml`: the release raises `software.version` there and puts the zip's SHA-256 in `joomla_update.sha256`, which Joomla checks before it installs the update. `php tests/manifest-check.php` fails when the manifest names another update server, or when the README's table and the manifest differ.
 
 ## Support
 
