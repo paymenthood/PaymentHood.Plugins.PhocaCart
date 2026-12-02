@@ -81,8 +81,8 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
 
     // Paymenthood service URLs (single source of truth — also used by field classes)
     public const PANEL_URL           = 'https://console.paymenthood.com';
-    public const PAYMENT_APP_API_URL = 'https://appapi.paymenthood.com';
-    public const PAYMENT_API_URL     = 'https://api.paymenthood.com';
+    public const PAYMENT_APP_API_URL = 'https://console-api.paymenthood.com';
+    public const PAYMENT_API_URL     = 'https://merchant-api.paymenthood.com';
 
     // The administrator address of the connect actions, relative to Uri::base() (also used by the setup field).
     // com_ajax names the event after its `plugin` variable: plugin=paymenthoodphocacart → onAjaxPaymenthoodphocacart.

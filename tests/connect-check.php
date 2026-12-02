@@ -454,7 +454,7 @@ $post       = callsOf('POST');
 $patches    = callsOf('PATCH');
 
 check('the server is called once, at the project\'s connections', count($post) === 1
-    && $post[0]['url'] === 'https://appapi.paymenthood.com/api/projects/' . PROJECT_A . '/connections');
+    && $post[0]['url'] === 'https://console-api.paymenthood.com/api/projects/' . PROJECT_A . '/connections');
 check('with the code as the bearer token and JSON both ways', count($post) === 1
     && ($post[0]['headers']['Authorization'] ?? '') === 'Bearer console.code.A'
     && ($post[0]['headers']['Content-Type'] ?? '') === 'application/json'
@@ -474,13 +474,13 @@ check('each app gets a webhook token of its own, 32 random bytes in hex', $conne
     && preg_match('/^[0-9a-f]{64}$/D', $connection['sandbox_webhook_secret']) === 1
     && $connection['live_webhook_secret'] !== $connection['sandbox_webhook_secret']);
 check('each app is told its webhook token, with its own key', count($patches) === 2
-    && $patches[0]['url'] === 'https://appapi.paymenthood.com/api/apps/aapp'
+    && $patches[0]['url'] === 'https://console-api.paymenthood.com/api/apps/aapp'
     && $patches[0]['headers']['Authorization'] === 'Bearer a.live.key1'
     && json_decode((string) $patches[0]['body'], true) === [
         'webhookAuthorizationHeaderScheme'    => ['value' => 'Bearer'],
         'webhookAuthorizationHeaderParameter' => ['value' => $connection['live_webhook_secret']],
     ]
-    && $patches[1]['url'] === 'https://appapi.paymenthood.com/api/apps/aapp_sandbox'
+    && $patches[1]['url'] === 'https://console-api.paymenthood.com/api/apps/aapp_sandbox'
     && $patches[1]['headers']['Authorization'] === 'Bearer a.sandbox.key1'
     && json_decode((string) $patches[1]['body'], true)['webhookAuthorizationHeaderParameter']['value'] === $connection['sandbox_webhook_secret']);
 check('the apps are told only after the connection is stored', array_search('PATCH', array_column(World::$httpCalls, 'method'), true) === 1
@@ -546,7 +546,7 @@ World::reset();
 connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 $before = World::$row->custom_data;
 World::$http = static function () {
-    return new RuntimeException('Could not resolve host: appapi.paymenthood.com');
+    return new RuntimeException('Could not resolve host: console-api.paymenthood.com');
 };
 start();
 $state = pending()['state'];
@@ -727,7 +727,7 @@ $childOutput = (string) shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshel
 $methods     = json_decode($childOutput, true);
 check('the checkout\'s public action still answers, with the stored sandbox app and key', is_array($methods)
     && ($methods[0]['checkoutMethod'] ?? '') === 'CreditCard'
-    && ($methods[0]['askedAt'] ?? '') === 'https://appapi.paymenthood.com/api/apps/sandboxapp/payment-profiles/payment-checkout-methods'
+    && ($methods[0]['askedAt'] ?? '') === 'https://console-api.paymenthood.com/api/apps/sandboxapp/payment-profiles/payment-checkout-methods'
     && ($methods[0]['askedWith'] ?? '') === 'Bearer sandbox.key');
 
 // ---------------------------------------------------------------------------------------------------------------------
