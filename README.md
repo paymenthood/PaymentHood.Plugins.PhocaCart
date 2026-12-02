@@ -11,7 +11,7 @@ Paymenthood dashboard, and you switch providers without changing your store.
 | PHP | 8.1+ |
 | Plugin | `plg_pcp_paymenthood` (group `pcp`) |
 | Namespace | `Joomla\Plugin\PhocacartPayment\Paymenthood` |
-| Version | 1.0.0 |
+| Version | 1.1.0 |
 | License | GNU General Public License v2 or later |
 
 ## Features
