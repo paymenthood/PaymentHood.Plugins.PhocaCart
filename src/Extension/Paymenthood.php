@@ -367,7 +367,11 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
         ];
     }
 
-    /** The payment noted on the order (params_payment): [its id, its app, the revision of it last applied], '' where none. */
+    /**
+     * The payment noted on the order (params_payment): [its id, its app, the revision of it last applied, what the order's
+     * history last told of a payment that holds it or of a reversal (applyPayment()), '1' where this plugin confirmed the
+     * order for it], '' where none.
+     */
     private static function recordedPayment(object $orderCommon): array
     {
         $params = json_decode((string) ($orderCommon->params_payment ?? ''), true);
@@ -377,6 +381,8 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
             is_string($params['ph_payment_id'] ?? null) ? $params['ph_payment_id'] : '',
             is_string($params['ph_app_id'] ?? null) ? $params['ph_app_id'] : '',
             is_string($params['ph_revision'] ?? null) ? $params['ph_revision'] : '',
+            is_string($params['ph_noted'] ?? null) ? $params['ph_noted'] : '',
+            is_string($params['ph_paid'] ?? null) ? $params['ph_paid'] : '',
         ];
     }
 
@@ -400,11 +406,14 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
 
     /**
      * Notes the order's payment on it, in the caller's transaction with its row locked: the payment's id and its app, its
-     * page at the console, which opens a payment by that id, and the revision of it last processed, where one was. Merged
-     * onto params_payment as it is right now, read again in the transaction, as Phoca Cart's own steps may have written
-     * it since the lock. Throws where the row cannot be read or written.
+     * page at the console, which opens a payment by that id, the revision of it last processed, where one was, what the
+     * order's history last told of a payment that holds it or of a reversal, where that changed now, and that this plugin
+     * confirmed the order for it, where it did now. Merged onto params_payment as it is right now, read again in the
+     * transaction, as Phoca Cart's own steps may have written it since the lock. Throws where the row cannot be read or
+     * written.
      */
-    private function writePaymentRecord(int $orderId, string $appId, string $paymentId, ?string $revision = null): void
+    private function writePaymentRecord(int $orderId, string $appId, string $paymentId, ?string $revision = null, ?string $noted = null,
+        bool $confirmed = false): void
     {
         $db = Factory::getDbo();
         $db->setQuery(
@@ -420,7 +429,8 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
             'ph_payment_id' => $paymentId,
             'ph_app_id'     => $appId,
             'ph_detail_url' => rtrim($this->paymenthood_panel_url, '/') . '/apps/' . rawurlencode($appId) . '/payments/' . rawurlencode($paymentId),
-        ], $revision === null ? [] : ['ph_revision' => $revision]);
+        ], $revision === null ? [] : ['ph_revision' => $revision], $noted === null ? [] : ['ph_noted' => $noted],
+            $confirmed ? ['ph_paid' => '1'] : []);
 
         $db->setQuery(
             $db->getQuery(true)
@@ -634,15 +644,19 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
 
     /**
      * A v2 payment's state in the words applyPayment() takes:
-     *  - 'captured'   paid, and ready to fulfil (readyForFulfillment): no review hold, refund, dispute or unknown outcome;
-     *  - 'refunded'   captured, and money went back (a refundedAmount above zero, in the captured amount's currency);
-     *  - 'disputed'   captured, with an open or lost chargeback;
-     *  - 'held'       captured, but held for review, or a refund or a check is on its way: nothing changes until it ends;
-     *  - 'failed'     failed or expired, which version 1 told alike as failed;
-     *  - 'canceled'   stopped before it was paid, at the provider or by the shop;
-     *  - 'authorized' the money is held for it: received, and awaiting its confirmation;
-     *  - 'pending'    created or pending: not paid yet;
-     *  - 'unknown'    a status this version does not know, or none: nothing is done with it.
+     *  - 'captured'      paid, and ready to fulfil (readyForFulfillment): no review hold, refund, dispute or unknown outcome;
+     *  - 'refunded'      captured, and refunded in whole (a refundedAmount of at least the captured amount, in its currency);
+     *  - 'dispute_lost'  captured, with a lost chargeback: the money is gone;
+     *  - 'dispute_open'  captured, with an open chargeback (a part refunded beside it too);
+     *  - 'part_refunded' captured, and a part refunded (a refundedAmount above zero, below the captured amount, in its
+     *                    currency);
+     *  - 'held'          captured, but held for review, or a refund or a check is on its way, or a refund that can't be
+     *                    weighed against the capture: no status changes until it ends;
+     *  - 'failed'        failed or expired, which version 1 told alike as failed;
+     *  - 'canceled'      stopped before it was paid, at the provider or by the shop;
+     *  - 'authorized'    the money is held for it: received, and awaiting its confirmation;
+     *  - 'pending'       created or pending: not paid yet;
+     *  - 'unknown'       a status this version does not know, or none: nothing is done with it.
      */
     private static function paymentStateOf(array $payment): string
     {
@@ -653,16 +667,20 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
                 return 'captured';
             }
 
-            // A refund counts for an amount above zero, and only in the currency of the amount captured.
-            $refunded = $payment['refundedAmount'] ?? null;
-            $captured = $payment['capturedAmount'] ?? null;
+            // A refund counts for an amount above zero, and only in the currency of the amount captured, against which
+            // it is whole or a part.
+            $refunded = self::moneyOf($payment['refundedAmount'] ?? null);
+            $captured = self::moneyOf($payment['capturedAmount'] ?? null);
+            $refund   = $refunded !== null && $captured !== null && $refunded[0] > 0 && $refunded[1] === $captured[1] ? $refunded[0] : 0;
+            $dispute  = $payment['dispute']['status'] ?? null;
 
-            if (is_array($refunded) && is_array($captured) && (self::minorUnits($refunded['value'] ?? null) ?? 0) > 0
-                && is_string($refunded['currency'] ?? null) && $refunded['currency'] === ($captured['currency'] ?? null)) {
-                return 'refunded';
-            }
-
-            return in_array($payment['dispute']['status'] ?? null, ['open', 'lost'], true) ? 'disputed' : 'held';
+            return match (true) {
+                $refund > 0 && $refund >= $captured[0] => 'refunded',
+                $dispute === 'lost'                    => 'dispute_lost',
+                $dispute === 'open'                    => 'dispute_open',
+                $refund > 0                            => 'part_refunded',
+                default                                => 'held',
+            };
         }
 
         return match ($status) {
@@ -680,9 +698,60 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
         return match ($paymentState) {
             'captured'                         => (int) $this->params->get('order_status_success', 2),
             'failed'                           => (int) $this->params->get('order_status_failed', 3),
-            'canceled', 'disputed', 'refunded' => (int) $this->params->get('order_status_cancelled', 3),
+            'canceled', 'refunded', 'dispute_lost' => (int) $this->params->get('order_status_cancelled', 3),
             default                            => (int) $this->params->get('order_status_pending', 1),
         };
+    }
+
+    /**
+     * Whether a payment holds its order at its status, whatever the status, for the merchant to settle, its history saying
+     * what it tells, once: a capture held back (for review, a refund or a check on its way), a part refunded, an open
+     * dispute, and an authorized payment held for review. Only a refund in whole or a lost dispute takes its money back.
+     */
+    private static function holdsOrder(string $state, array $payment): bool
+    {
+        return in_array($state, ['held', 'part_refunded', 'dispute_open'], true)
+            || ($state === 'authorized' && ($payment['review']['status'] ?? null) === 'held');
+    }
+
+    /**
+     * What a payment tells of its money and of what holds it back, a line each, as the order's history writes it: what it
+     * captured and refunded, its dispute with the dispute's reason, a review hold, an operation on its way, an outcome not
+     * known yet. PaymentHood's words alone: letters, digits, spaces and . , _ : - (a reason of 100 at most).
+     */
+    private static function factsOf(array $payment): string
+    {
+        $lines    = [];
+        $captured = self::moneyOf($payment['capturedAmount'] ?? null);
+        $refunded = self::moneyOf($payment['refundedAmount'] ?? null);
+
+        if ($captured !== null) {
+            $lines[] = 'Captured: ' . self::formatMinor($captured[0]) . ' ' . $captured[1];
+        }
+
+        if ($refunded !== null && $refunded[0] > 0) {
+            $lines[] = 'Refunded: ' . self::formatMinor($refunded[0]) . ' ' . $refunded[1];
+        }
+
+        if (is_string($payment['dispute']['status'] ?? null)) {
+            $reason  = is_string($payment['dispute']['reason'] ?? null) ? $payment['dispute']['reason'] : '';
+            $reason  = trim(substr((string) preg_replace('/[^A-Za-z0-9 .,_:-]/', '', $reason), 0, 100));
+            $lines[] = 'Dispute: ' . $payment['dispute']['status'] . ($reason !== '' ? ', reason: ' . $reason : '');
+        }
+
+        if (($payment['review']['status'] ?? null) === 'held') {
+            $lines[] = 'Held for review';
+        }
+
+        if (is_string($payment['pendingOperation'] ?? null)) {
+            $lines[] = 'On its way: ' . $payment['pendingOperation'];
+        }
+
+        if (($payment['lastOperationResult'] ?? null) === 'unknown') {
+            $lines[] = 'Outcome of its last operation: not known yet';
+        }
+
+        return (string) preg_replace('/[^A-Za-z0-9 .,_:\n-]/', '', implode("\n", $lines));
     }
 
     /**
@@ -725,15 +794,19 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
      * canceled one above all, ever touches it. A payment moves only an order that awaits its payment (awaitingStatuses()),
      * a refund or a dispute a paid one too, whatever status the shop gave it since; a settled order is never moved back. A
      * capture settles an order only for its whole total, in its currency; an order whose total or currency cannot be read
-     * is never settled.
+     * is never settled. A payment that holds the order (holdsOrder(): a capture held back, a part refunded, an open dispute,
+     * an authorized payment held for review), whatever the order's status, changes no status, and the order's history says
+     * what it tells, once for what it tells (ph_noted, cleared once nothing holds the order); the very revision processed
+     * last is taken again for that alone, where the history has not said it yet.
      *
      * @param  array  $payment       The payment as read: its id, reference, status and revision checked by the caller
      * @param  string $mode          The payment's app: 'live' or 'sandbox'
      * @param  string $trigger       Label used in log messages, e.g. "Webhook process"
      * @param  bool   $terminalOnly  The return page's fallback: only a captured, failed, canceled, refunded or disputed
-     *                               payment changes the order
+     *                               payment changes the order (a payment that holds it is noted all the same)
      * @return array{result: string, status: int, state: string, ours: bool} The decision made with the row locked: its
-     *                               result ('changed', 'unchanged' where the read was processed and changes nothing,
+     *                               result ('changed', 'noted' where the read was processed and its history noted it, its
+     *                               status as it is, 'unchanged' where the read was processed and changes nothing,
      *                               'skipped', 'not_found' or 'failed'), the order's status as it left it (0 where it is not
      *                               known), the payment's state, and whether the payment was taken as the order's
      */
@@ -766,16 +839,30 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
             }
 
             $current = (int) $order->status_id;
-            [$recordedId, $recordedApp, $recordedRevision] = self::recordedPayment($order);
+            [$recordedId, $recordedApp, $recordedRevision, $recordedNoted, $recordedPaid] = self::recordedPayment($order);
+
+            // A payment that holds the order changes no status, and nor does a reversal (a refund in whole, a lost dispute)
+            // of an order cancelled already, or settled otherwise: the order's history says what it tells, once for what it
+            // tells (ph_noted); only a changed fact is told again.
+            $facts    = self::factsOf($payment);
+            $noteKey  = $state . "\n" . $facts;
+            $holds    = self::holdsOrder($state, $payment);
+            $reversal = in_array($state, ['refunded', 'dispute_lost'], true);
+            $told     = ($holds || $reversal) && $noteKey === $recordedNoted;
 
             // A revision already processed is expected, logged as information: a payment's events come close together, and
-            // the first one's read already took the newest. Every other skip is worth a look.
+            // the first one's read already took the newest. Every other skip is worth a look. The very revision processed
+            // last still says what holds the order, or a reversal, where its history has not said it yet (one an earlier
+            // version processed with no note): that alone, never a change of status.
+            $stale = $recordedRevision !== '' && !self::isNewerRevision($revision, $recordedRevision);
+            $same  = $stale && !self::isNewerRevision($recordedRevision, $revision);
+
             [$skip, $level] = match (true) {
                 !$this->isPaymenthoodOrder($order)                                            => ['the order is paid with another payment method', Log::WARNING],
                 $recordedId !== '' && ($recordedId !== $paymentId || $recordedApp !== $appId) => ['the order has another payment, ' . $recordedId, Log::WARNING],
                 $mode === 'sandbox' && !$this->isSandboxMode()                                => ['a payment of the sandbox app, while the store is live', Log::WARNING],
                 $recordedId === ''                                                            => [$this->whyNotBound($order, $payment, $state), Log::WARNING],
-                $recordedRevision !== '' && !self::isNewerRevision($revision, $recordedRevision)
+                $stale && !($same && ($holds || $reversal) && !$told)
                     => ['its revision is not newer than the one processed last, ' . $recordedRevision, Log::INFO],
                 default                                                                       => ['', Log::INFO],
             };
@@ -787,19 +874,30 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
                 return $decision('skipped', $current);
             }
 
-            $why       = $this->whyNoChange($order, $payment, $state, $terminalOnly);
+            $why       = $this->whyNoChange($order, $payment, $state, $terminalOnly, $told, $recordedPaid === '1');
+            $why       = $why === '' && $stale ? 'the very revision processed last is taken again for its note alone' : $why;
             $newStatus = $why === '' ? $this->orderStatusFor($state) : $current;
+            $noted     = $why !== '' && ($holds || $reversal) && !$told;
+            $lines     = "\nPayment State: " . $state . ($facts !== '' ? "\n" . $facts : '') . "\nTransaction ID: " . $paymentId;
 
             if ($why === '') {
                 \PhocacartOrderStatus::changeStatusInOrderTable($orderId, $newStatus);
                 $notify = \PhocacartOrderStatus::changeStatus($orderId, $newStatus, (string) ($order->order_token ?? ''));
-                \PhocacartOrderStatus::setHistory($orderId, $newStatus, (int) $notify, 'Order status changed by PaymentHood ' . $trigger . '.'
-                    . "\nPayment State: " . $state . "\nTransaction ID: " . $paymentId);
+                \PhocacartOrderStatus::setHistory($orderId, $newStatus, (int) $notify, 'Order status changed by PaymentHood ' . $trigger . '.' . $lines);
+            } elseif ($noted) {
+                \PhocacartOrderStatus::setHistory($orderId, $current, 0, 'Order status kept by PaymentHood ' . $trigger . ': '
+                    . ($reversal ? 'its money went back.' : 'the payment is not ready to fulfil.') . $lines);
             }
 
             // The note of the payment and of this read's revision, after the history entry: all of it one commit. A read that
-            // changes nothing notes its revision too.
-            $this->writePaymentRecord($orderId, $appId, $paymentId, $revision);
+            // changes nothing notes its revision too. What the history told of a hold or a reversal (a reversal's change of
+            // status tells it too) goes once neither is read, so a later hold that tells the same is told again; and the
+            // order this plugin confirms for the payment is marked so, never to be confirmed again.
+            $this->writePaymentRecord($orderId, $appId, $paymentId, $revision, match (true) {
+                $noted || ($why === '' && $reversal)         => $noteKey,
+                !$holds && !$reversal && $recordedNoted !== '' => '',
+                default                                      => null,
+            }, $why === '' && $state === 'captured');
 
             $db->transactionCommit();
         } catch (\Throwable $e) {
@@ -815,9 +913,9 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
         }
 
         if ($why !== '') {
-            $this->log($trigger . ' processed: ' . $why . ', and its revision noted.' . $context);
+            $this->log($trigger . ' processed: ' . $why . ($noted ? ', its history noted' : '') . ', and its revision noted.' . $context);
 
-            return $decision('unchanged', $current, true);
+            return $decision($noted ? 'noted' : 'unchanged', $current, true);
         }
 
         $this->log($trigger . ' completed.' . $context . ' newStatus=' . $newStatus);
@@ -849,24 +947,39 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
     }
 
     /**
-     * Why the payment changes nothing of the order's status, or '' where it changes it: a held payment, a state the return
-     * page does not act on, an order at the status already or a settled one, or a capture that does not settle it.
+     * Why the payment changes nothing of the order's status, or '' where it changes it: a payment that holds the order
+     * (holdsOrder(), whatever its status; $told where the order's history told already what it tells), a state the return
+     * page does not act on, an order at the status already or a settled one, a capture of an order this plugin confirmed
+     * for the payment already ($paid: never again, though a person put it back to pending), or a capture that does not
+     * settle it.
      *
-     * For a refund or a dispute, an order is paid at any status that neither awaits its payment nor is failed or cancelled:
-     * the success status, and any the shop moved a paid order to since (shipped, say).
+     * For a refund in whole or a lost dispute, an order is paid at any status that neither awaits its payment nor is failed
+     * or cancelled: the success status, and any the shop moved a paid order to since (shipped, say).
      */
-    private function whyNoChange(object $order, array $payment, string $state, bool $terminalOnly): string
+    private function whyNoChange(object $order, array $payment, string $state, bool $terminalOnly, bool $told, bool $paid): string
     {
-        $current = (int) $order->status_id;
-        $target  = $this->orderStatusFor($state);
-        $awaits  = in_array($current, $this->awaitingStatuses(), true);
-        $isPaid  = !$awaits && !in_array($current, [(int) $this->params->get('order_status_failed', 3), (int) $this->params->get('order_status_cancelled', 3)], true);
+        $current  = (int) $order->status_id;
+        $target   = $this->orderStatusFor($state);
+        $awaits   = in_array($current, $this->awaitingStatuses(), true);
+        $isPaid   = !$awaits && !in_array($current, [(int) $this->params->get('order_status_failed', 3), (int) $this->params->get('order_status_cancelled', 3)], true);
+        $wentBack = ['refunded', 'dispute_lost'];
 
-        if ($state === 'held') {
-            return 'the payment is captured but held (for review, or with a refund or a check on its way): the order changes when it ends';
+        if (self::holdsOrder($state, $payment)) {
+            return match ($state) {
+                'held'          => 'the payment is captured but held (for review, or with a refund or a check on its way)',
+                'part_refunded' => 'the payment is captured with a part refunded',
+                'dispute_open'  => 'the payment is captured with an open dispute',
+                default         => 'the payment is authorized and held for review',
+            } . ': the order stays at its status for the merchant, whatever it is' . ($told ? ', and its history told this already' : '');
         }
 
-        if ($terminalOnly && !in_array($state, ['captured', 'failed', 'canceled', 'refunded', 'disputed'], true)) {
+        // A reversal the plugin applied already (the line of its cancellation told it) never cancels again, though the
+        // merchant reopened the order since.
+        if ($told && in_array($state, $wentBack, true)) {
+            return 'the payment\'s refund in whole or lost dispute was applied to the order already, and is never applied again';
+        }
+
+        if ($terminalOnly && !in_array($state, ['captured', 'failed', 'canceled', ...$wentBack], true)) {
             return 'the payment has not ended, and the return acts only on one that has';
         }
 
@@ -874,7 +987,11 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
             return 'the order is at that status already (' . $current . ')';
         }
 
-        if (!$awaits && !($isPaid && in_array($state, ['refunded', 'disputed'], true))) {
+        if ($state === 'captured' && $paid) {
+            return 'the order was confirmed for this payment already, and is never confirmed again';
+        }
+
+        if (!$awaits && !($isPaid && in_array($state, $wentBack, true))) {
             return 'the order is settled (status ' . $current . ') and is never moved back';
         }
 
@@ -1347,10 +1464,12 @@ JS;
 
     /**
      * The state the result page's card shows, from the order's status ($status) and the payment's state ($paymentState, ''
-     * where the payment was not taken as the order's): a failed or cancelled order as the payment says where it agrees,
-     * else failed or cancelled; one that awaits its payment, received for an authorized payment, else pending; one at any
-     * other status, the success one or any the shop gave a paid order since (shipped, say), paid, as refunds and disputes
-     * take it.
+     * where the payment was not taken as the order's): a failed or cancelled order as its payment ended it (failed,
+     * cancelled, refunded for a refund in whole, disputed for a lost dispute); one its payment did not end (captured, a part
+     * refunded, an open dispute, held) was ended by hand, so cancelled, failed only where the failed status is its own;
+     * with no payment read, as its status is. One that awaits its payment, received for an authorized payment, else
+     * pending; one at any other status, the success one or any the shop gave a paid order since (shipped, say), paid, as
+     * refunds and disputes take it.
      */
     private function cardState(int $status, string $paymentState): string
     {
@@ -1358,9 +1477,12 @@ JS;
         $cancelled = (int) $this->params->get('order_status_cancelled', 3);
 
         if ($status === $failed || $status === $cancelled) {
-            return in_array($paymentState, ['failed', 'canceled', 'refunded', 'disputed'], true)
-                ? $paymentState
-                : ($status === $failed ? 'failed' : 'canceled');
+            return match ($paymentState) {
+                'failed', 'canceled', 'refunded' => $paymentState,
+                'dispute_lost'                   => 'disputed',
+                ''                               => $status === $failed ? 'failed' : 'canceled',
+                default                          => $status === $failed && $failed !== $cancelled ? 'failed' : 'canceled',
+            };
         }
 
         if (in_array($status, $this->awaitingStatuses(), true)) {
@@ -1600,7 +1722,8 @@ HTML;
      * app as its source. The payment is then read back from that app, its id and its reference checked, and applied to the
      * order its reference names (applyPayment()). The answer is 2xx for an event taken whole, or one the shop will never
      * take (logged as skipped); 400 or 401 for one malformed or not authenticated; and 5xx for one that may be taken later:
-     * PaymentHood sends an event again, for a day, until it gets a 2xx.
+     * PaymentHood sends an event again until it gets a 2xx (a live shop's for 10 days, after which it shows as failed in
+     * PaymentHood's console, whose Send all now sends the shop's failed events again).
      */
     public function onPCPonPaymentWebhook(Event $event): void
     {
@@ -1683,7 +1806,7 @@ HTML;
         [$code, $payment] = $this->readPayment($appId, $token, $paymentId);
 
         // An event the shop will never take is answered 200 all the same, and logged: PaymentHood sends a refused one again
-        // for a day. A payment that is not the shop's is one.
+        // (a live shop's for 10 days). A payment that is not the shop's is one.
         if ($code === 404) {
             http_response_code(200);
             $this->log('Webhook skipped — the payment the event names is not the shop\'s: nothing changes.', Log::WARNING);
@@ -1733,9 +1856,11 @@ HTML;
         }
 
         http_response_code(200);
-        echo json_encode($decision['result'] === 'changed'
-            ? ['received' => true, 'order_id' => $orderId, 'new_status' => $decision['status']]
-            : ['received' => true, 'order_id' => $orderId, 'skipped' => true]);
+        echo json_encode(match ($decision['result']) {
+            'changed' => ['received' => true, 'order_id' => $orderId, 'new_status' => $decision['status']],
+            'noted'   => ['received' => true, 'order_id' => $orderId, 'noted' => true],
+            default   => ['received' => true, 'order_id' => $orderId, 'skipped' => true],
+        });
     }
 
     /**

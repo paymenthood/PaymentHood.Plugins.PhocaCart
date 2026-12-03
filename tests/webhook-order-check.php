@@ -846,13 +846,14 @@ check('before the order\'s row is locked: no call is made inside the transaction
     && preg_grep('/^http /', array_slice(World::$queries, $start)) === []);
 check('the order\'s transaction id is the payment\'s id at PaymentHood', count(Shop::$history) === 1
     && strpos(Shop::$history[0], 'Transaction ID: ' . PAYMENT_ID) !== false);
-check('the order had no payment noted, and a capture made for it, its amount and currency the order\'s, takes it: the payment, its app, its page at the console, which opens it by its id, and the revision read are noted',
+check('the order had no payment noted, and a capture made for it, its amount and currency the order\'s, takes it: the payment, its app, its page at the console, which opens it by its id, the revision read, and that the order was confirmed for it are noted',
     Shop::paymentParams(ORDER_ID) === [
         'method'        => 'paymenthood',
         'ph_payment_id' => PAYMENT_ID,
         'ph_app_id'     => 'liveapp',
         'ph_detail_url' => 'https://console.paymenthood.com/apps/liveapp/payments/' . PAYMENT_ID,
         'ph_revision'   => '639010134724410000',
+        'ph_paid'       => '1',
     ]);
 check('the note comes after the history entry', Shop::$writes === ['table 1001 2', 'status 1001 2', 'history 1001 2', 'note 1001']);
 check('and no word of a signature in the log', strpos(logText(), 'signature') === false);
@@ -1103,8 +1104,9 @@ bound(['ph_revision' => '639010134724409000']);
 Shop::$orders[ORDER_ID]->status_id = 2;
 paymenthood(['readyForFulfillment' => false, 'review' => ['status' => 'held', 'reasons' => ['A rule']], 'revision' => '639010134724410005']);
 liveEvent();
-check('a read that changes nothing (a hold) notes its revision all the same, and nothing else', http_response_code() === 200
-    && Shop::$statusChanges === [] && Shop::$writes === ['note 1001'] && Shop::paymentParams(ORDER_ID)['ph_revision'] === '639010134724410005');
+check('a read that changes no status (a hold) notes its revision all the same, after the hold\'s line in the order\'s history',
+    http_response_code() === 200 && Shop::$statusChanges === ['history 1001 2'] && Shop::$writes === ['history 1001 2', 'note 1001']
+    && Shop::paymentParams(ORDER_ID)['ph_revision'] === '639010134724410005');
 
 paymenthood(['readyForFulfillment' => false, 'refundedAmount' => ['value' => '25.00', 'currency' => 'EUR'], 'revision' => '639010134724410001']);
 liveEvent();
@@ -1195,7 +1197,6 @@ foreach ([
     'captured, ready for fulfilment'   => [[], 2],
     'captured, a won dispute'          => [['dispute' => ['status' => 'won']], 2],
     'captured, refunded'               => [['readyForFulfillment' => false, 'refundedAmount' => ['value' => '25.00', 'currency' => 'EUR']], 5],
-    'captured, an open dispute'        => [['readyForFulfillment' => false, 'dispute' => ['status' => 'open']], 5],
     'captured, a lost dispute'         => [['readyForFulfillment' => false, 'dispute' => ['status' => 'lost']], 5],
     'failed'                           => [['status' => 'failed', 'readyForFulfillment' => false, 'failureReason' => 'Declined'], 4],
     'expired'                          => [['status' => 'expired', 'readyForFulfillment' => false], 4],
@@ -1222,8 +1223,10 @@ foreach ([
     Shop::$orders[ORDER_ID]->status_id = 2;
     paymenthood($fields);
     $answer = json_decode(liveEvent(), true);
-    check("$what: a paid order stays as it is, until it is settled", http_response_code() === 200 && Shop::$orders[ORDER_ID]->status_id === 2
-        && Shop::$statusChanges === [] && ($answer['skipped'] ?? null) === true && strpos(logText(), 'held') !== false);
+    check("$what: a paid order stays as it is, until it is settled, its history noting the hold", http_response_code() === 200
+        && Shop::$orders[ORDER_ID]->status_id === 2 && Shop::$statusChanges === ['history 1001 2'] && ($answer['noted'] ?? null) === true
+        && strpos(Shop::$history[0] ?? '', "Order status kept by PaymentHood Webhook process: the payment is not ready to fulfil.\nPayment State: held\n") === 0
+        && strpos(logText(), 'held') !== false);
 }
 
 shop();
@@ -1232,8 +1235,8 @@ World::$componentParams['com_phocacart']['default_order_status'] = 7;
 Shop::$orders[ORDER_ID]->status_id = 7;
 paymenthood(['readyForFulfillment' => false, 'review' => ['status' => 'held', 'reasons' => ['A velocity rule']]]);
 liveEvent();
-check('a held payment changes nothing of an order that awaits its payment either', http_response_code() === 200
-    && Shop::$orders[ORDER_ID]->status_id === 7 && Shop::$statusChanges === []);
+check('a held payment changes no status of an order that awaits its payment either: its history notes it', http_response_code() === 200
+    && Shop::$orders[ORDER_ID]->status_id === 7 && Shop::$statusChanges === ['history 1001 7']);
 
 foreach (['created', 'pending', 'authorized'] as $notPaid) {
     shop();
@@ -1315,7 +1318,7 @@ check('an order\'s total is refused where its minor units reach PHP_INT_MAX, or 
     && $toMinor->invoke(null, INF) === null && $toMinor->invoke(null, NAN) === null);
 
 // ---------------------------------------------------------------------------------------------------------------------
-section('A settled order is never moved back; a refund or a dispute moves a paid one, whatever status the shop gave it');
+section('A settled order is never moved back; a refund in whole or a lost dispute moves a paid one, whatever status the shop gave it');
 
 foreach ([
     'a paid order, by a failed payment'               => [2, ['status' => 'failed', 'readyForFulfillment' => false]],
@@ -1323,7 +1326,6 @@ foreach ([
     'a paid order, by an expired payment'             => [2, ['status' => 'expired', 'readyForFulfillment' => false]],
     'a paid order, by a payment not paid yet'         => [2, ['status' => 'created', 'readyForFulfillment' => false]],
     'a failed order, by a capture'                    => [4, []],
-    'a failed order, by a refund'                     => [4, ['readyForFulfillment' => false, 'refundedAmount' => ['value' => '25.00', 'currency' => 'EUR']]],
     'a refunded order, by a stale capture'            => [5, []],
     'a refunded order, by a payment not paid yet'     => [5, ['status' => 'pending', 'readyForFulfillment' => false]],
     'a shipped order (the shop\'s own status), by a capture' => [9, []],
@@ -1344,9 +1346,18 @@ Shop::$orders[ORDER_ID]->status_id = 7;
 liveEvent();
 check('an order at the status Phoca Cart gives a new order awaits its payment: a capture settles it', Shop::$orders[ORDER_ID]->status_id === 2);
 
+// What a status change and a kept status write in the order's history.
+$changed = static fn (string $state, string $facts): string => "Order status changed by PaymentHood Webhook process.\nPayment State: $state\n"
+    . $facts . "\nTransaction ID: " . PAYMENT_ID;
+$kept    = static fn (string $state, string $facts): string => "Order status kept by PaymentHood Webhook process: the payment is not ready to"
+    . " fulfil.\nPayment State: $state\n" . $facts . "\nTransaction ID: " . PAYMENT_ID;
+$part    = ['readyForFulfillment' => false, 'refundedAmount' => ['value' => '3.75', 'currency' => 'EUR']];
+$opened  = ['readyForFulfillment' => false, 'dispute' => ['status' => 'open', 'reason' => 'fraudulent']];
+$review  = ['readyForFulfillment' => false, 'review' => ['status' => 'held', 'reasons' => ['A velocity rule']]];
+
 foreach ([
-    'a refund'        => ['readyForFulfillment' => false, 'refundedAmount' => ['value' => '10.00', 'currency' => 'EUR']],
-    'an open dispute' => ['readyForFulfillment' => false, 'dispute' => ['status' => 'open']],
+    'a refund in whole' => ['readyForFulfillment' => false, 'refundedAmount' => ['value' => '25.00', 'currency' => 'EUR']],
+    'a lost dispute'    => ['readyForFulfillment' => false, 'dispute' => ['status' => 'lost']],
 ] as $what => $fields) {
     foreach ([2 => 'a paid order', 9 => 'an order the shop moved on to its own status (shipped, say)'] as $status => $which) {
         shop();
@@ -1356,6 +1367,218 @@ foreach ([
         liveEvent();
         check("$which is moved by $what: cancelled", Shop::$orders[ORDER_ID]->status_id === 5);
     }
+}
+
+// A part refunded or an open dispute takes back no more than a part, or nothing yet: a paid order is kept at its status, and
+// its history says it, once.
+foreach ([
+    'a part refunded' => [$part, $kept('part_refunded', "Captured: 25.00 EUR\nRefunded: 3.75 EUR")],
+    'an open dispute' => [$opened, $kept('dispute_open', "Captured: 25.00 EUR\nDispute: open, reason: fraudulent")],
+] as $what => [$fields, $history]) {
+    foreach ([2 => 'a paid order', 9 => 'an order the shop moved on to its own status (shipped, say)'] as $status => $which) {
+        shop();
+        bound();
+        Shop::$orders[ORDER_ID]->status_id = $status;
+        paymenthood($fields);
+        $answer = json_decode(liveEvent(), true);
+        check("$which, by $what: kept at its status, never cancelled, its history saying it", Shop::$orders[ORDER_ID]->status_id === $status
+            && Shop::$statusChanges === ['history 1001 ' . $status] && Shop::$history === [$history] && ($answer['noted'] ?? null) === true);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+section('A store\'s first read of a payment that shows several steps at once (pending 1, cancelled 5)');
+
+// The pay action noted the payment on its order, which awaits it; the payment's first event reads it captured and then
+// refunded, disputed or held. It is never paid: one whose money went back is cancelled, its history naming the amounts; one
+// the merchant must look at stays pending, its history saying what the payment tells, once.
+foreach ([
+    'captured and refunded in whole: cancelled, its history naming what was captured and refunded'
+        => [['readyForFulfillment' => false, 'refundedAmount' => ['value' => '25.00', 'currency' => 'EUR']], 5,
+            $changed('refunded', "Captured: 25.00 EUR\nRefunded: 25.00 EUR")],
+    'captured, its dispute lost: cancelled, its history naming what was captured and the dispute'
+        => [['readyForFulfillment' => false, 'dispute' => ['status' => 'lost', 'reason' => 'fraudulent']], 5,
+            $changed('dispute_lost', "Captured: 25.00 EUR\nDispute: lost, reason: fraudulent")],
+    'captured, a part refunded: pending, a note of what was captured and refunded'
+        => [$part, 1, $kept('part_refunded', "Captured: 25.00 EUR\nRefunded: 3.75 EUR")],
+    'captured, a dispute open: pending, a note of what was captured and the dispute\'s reason'
+        => [$opened, 1, $kept('dispute_open', "Captured: 25.00 EUR\nDispute: open, reason: fraudulent")],
+    'captured, a part refunded and a dispute open: pending, a note of both'
+        => [$part + $opened, 1, $kept('dispute_open', "Captured: 25.00 EUR\nRefunded: 3.75 EUR\nDispute: open, reason: fraudulent")],
+    'captured, held for review: pending, a note of the capture and the hold'
+        => [$review, 1, $kept('held', "Captured: 25.00 EUR\nHeld for review")],
+    'captured, a refund on its way: pending, a note of the capture and the refund to come'
+        => [['readyForFulfillment' => false, 'pendingOperation' => 'refund'], 1, $kept('held', "Captured: 25.00 EUR\nOn its way: refund")],
+    'captured, an outcome not known yet: pending, a note of the capture and the outcome'
+        => [['readyForFulfillment' => false, 'lastOperationResult' => 'unknown'], 1,
+            $kept('held', "Captured: 25.00 EUR\nOutcome of its last operation: not known yet")],
+    'authorized and held for review: pending, a note of the hold'
+        => [['status' => 'authorized', 'capturedAmount' => null] + $review, 1, $kept('authorized', 'Held for review')],
+] as $what => [$fields, $status, $history]) {
+    shop();
+    bound();
+    paymenthood($fields);
+    $answer = json_decode(liveEvent(), true);
+    check("a first read, $what", http_response_code() === 200 && Shop::$orders[ORDER_ID]->status_id === $status
+        && Shop::$history === [$history] && !in_array('status 1001 2', Shop::$statusChanges, true)
+        && ($status === 1 ? Shop::$statusChanges === ['history 1001 1'] && ($answer['noted'] ?? null) === true
+            : ($answer['new_status'] ?? null) === $status)
+        && (Shop::paymentParams(ORDER_ID)['ph_revision'] ?? '') === '639010134724410000');
+
+    // A newer read that tells the same: its revision noted, nothing more changed or written in the history.
+    paymenthood($fields + ['revision' => '639010134724420000']);
+    liveEvent();
+    check('... and read again, at a newer revision: nothing more changed or noted', http_response_code() === 200
+        && Shop::$orders[ORDER_ID]->status_id === $status && Shop::$statusChanges === [] && Shop::$history === []
+        && (Shop::paymentParams(ORDER_ID)['ph_revision'] ?? '') === '639010134724420000');
+}
+
+shop();
+bound();
+paymenthood($part);
+liveEvent();
+paymenthood(['readyForFulfillment' => false, 'refundedAmount' => ['value' => '6.25', 'currency' => 'EUR'], 'revision' => '639010134724420000']);
+liveEvent();
+check('a larger part refunded since is noted again, the order still pending', Shop::$orders[ORDER_ID]->status_id === 1
+    && Shop::$history === [$kept('part_refunded', "Captured: 25.00 EUR\nRefunded: 6.25 EUR")]);
+
+// An order kept for the merchant, which the merchant then moves on: only a changed fact acts on it.
+foreach (['a part refunded' => $part, 'an open dispute' => $opened] as $what => $fields) {
+    foreach ([2 => 'paid', 9 => 'shipped'] as $status => $which) {
+        shop();
+        bound();
+        paymenthood($fields);
+        liveEvent();
+        Shop::$orders[ORDER_ID]->status_id = $status;
+        paymenthood($fields + ['revision' => '639010134724420000']);
+        liveEvent();
+        check("an order kept pending for $what, which the merchant then marked $which: the same read again, newer, changes and notes"
+            . ' nothing', Shop::$orders[ORDER_ID]->status_id === $status && Shop::$statusChanges === [] && Shop::$history === []
+            && strpos(logText(), 'its history told this already') !== false);
+    }
+}
+
+// What the history told of a hold goes once nothing holds the order, so a later hold that tells the same is told again.
+shop();
+bound();
+paymenthood($review);
+liveEvent();
+paymenthood(['revision' => '639010134724420000']);
+liveEvent();
+check('a hold released: the order paid, and what its history told of the hold gone', Shop::$orders[ORDER_ID]->status_id === 2
+    && (Shop::paymentParams(ORDER_ID)['ph_noted'] ?? 'kept') === '');
+paymenthood($review + ['revision' => '639010134724430000']);
+liveEvent();
+check('... so a later hold that tells the same is told again, the paid order kept', Shop::$orders[ORDER_ID]->status_id === 2
+    && Shop::$history === [$kept('held', "Captured: 25.00 EUR\nHeld for review")]);
+
+// A revision an earlier version processed with no note: taken again for the note alone.
+shop();
+bound(['ph_revision' => '639010134724410000']);
+paymenthood($review);
+liveEvent();
+check('a hold at the very revision 1.2.0 processed with no note is noted now, the order as it is', Shop::$orders[ORDER_ID]->status_id === 1
+    && Shop::$history === [$kept('held', "Captured: 25.00 EUR\nHeld for review")] && (Shop::paymentParams(ORDER_ID)['ph_noted'] ?? '') !== '');
+liveEvent();
+check('... once', Shop::$history === [] && Shop::$statusChanges === [] && strpos(logText(), 'is not newer than the one processed last') !== false);
+
+shop();
+bound();
+paymenthood($part);
+resultPage(['order_id' => (string) ORDER_ID, 'ph_proof' => proofOf(ORDER_ID)]);
+check('the return reads it first: the same note, the order pending, the card pending', Shop::$orders[ORDER_ID]->status_id === 1
+    && Shop::$history === [str_replace('Webhook process', 'CatchProviderReturn', $kept('part_refunded', "Captured: 25.00 EUR\nRefunded: 3.75 EUR"))]
+    && strpos(resultCard(), 'Payment Pending') !== false);
+paymenthood($part + ['revision' => '639010134724420000']);
+liveEvent();
+check('... and the event after it, newer, notes nothing more: its history told it', Shop::$orders[ORDER_ID]->status_id === 1
+    && Shop::$history === [] && (Shop::paymentParams(ORDER_ID)['ph_revision'] ?? '') === '639010134724420000');
+
+// An order is confirmed for its payment once: a person may put it back to pending, and no read confirms it again (its
+// success's notifications, stock and invoice run once).
+shop();
+bound();
+liveEvent();
+Shop::$orders[ORDER_ID]->status_id = 1;
+paymenthood(['revision' => '639010134724420000']);
+liveEvent();
+check('an order confirmed for its payment, which a person put back to pending: the same capture read again, newer, never'
+    . ' confirms it again, and its revision is noted', Shop::$orders[ORDER_ID]->status_id === 1 && Shop::$statusChanges === []
+    && (Shop::paymentParams(ORDER_ID)['ph_revision'] ?? '') === '639010134724420000' && (Shop::paymentParams(ORDER_ID)['ph_paid'] ?? '') === '1'
+    && strpos(logText(), 'is never confirmed again') !== false);
+
+// A reversal that changes no status (the order cancelled already, or failed) is said in the order's history, once.
+foreach ([
+    'refunded in whole, of an order 1.2.0 cancelled for a part of it refunded'
+        => [5, ['readyForFulfillment' => false, 'refundedAmount' => ['value' => '25.00', 'currency' => 'EUR']], 'refunded',
+            "Captured: 25.00 EUR\nRefunded: 25.00 EUR"],
+    'its dispute lost, of an order cancelled by hand'
+        => [5, ['readyForFulfillment' => false, 'dispute' => ['status' => 'lost', 'reason' => 'fraudulent']], 'dispute_lost',
+            "Captured: 25.00 EUR\nDispute: lost, reason: fraudulent"],
+    'refunded in whole, of an order failed'
+        => [4, ['readyForFulfillment' => false, 'refundedAmount' => ['value' => '25.00', 'currency' => 'EUR']], 'refunded',
+            "Captured: 25.00 EUR\nRefunded: 25.00 EUR"],
+] as $what => [$status, $fields, $state, $facts]) {
+    shop();
+    bound(['ph_revision' => '639010134724400000']);
+    Shop::$orders[ORDER_ID]->status_id = $status;
+    paymenthood($fields);
+    liveEvent();
+    check("a payment $what: the order as it is, its history saying it", Shop::$orders[ORDER_ID]->status_id === $status
+        && Shop::$statusChanges === ['history 1001 ' . $status] && Shop::$history === ["Order status kept by PaymentHood Webhook"
+        . " process: its money went back.\nPayment State: $state\n$facts\nTransaction ID: " . PAYMENT_ID]);
+    paymenthood($fields + ['revision' => '639010134724420000']);
+    liveEvent();
+    check('... once', Shop::$history === [] && Shop::$orders[ORDER_ID]->status_id === $status);
+}
+
+shop();
+bound();
+Shop::$orders[ORDER_ID]->status_id = 5;
+paymenthood($part);
+resultPage(['order_id' => (string) ORDER_ID, 'ph_proof' => proofOf(ORDER_ID)]);
+check('the return of an order cancelled by hand whose payment has a part refunded: shown cancelled, never "Refunded"',
+    strpos(resultCard(), 'Payment Cancelled') !== false && strpos(resultCard(), 'Payment Refunded') === false);
+
+// The card says what the payment ended, never what a status id shared by failed and cancelled happens to say.
+foreach (['a part refunded' => $part, 'an open dispute' => $opened] as $what => $fields) {
+    shop();
+    World::$row->params = '{"sandbox":"0","order_status_success":"2","order_status_pending":"1","order_status_failed":"5","order_status_cancelled":"5"}';
+    bound();
+    Shop::$orders[ORDER_ID]->status_id = 5;
+    paymenthood($fields);
+    resultPage(['order_id' => (string) ORDER_ID, 'ph_proof' => proofOf(ORDER_ID)]);
+    check("failed and cancelled one status: an order cancelled by hand whose payment has $what is shown cancelled, never failed",
+        strpos(resultCard(), 'Payment Cancelled') !== false && strpos(resultCard(), 'Payment Failed') === false);
+}
+
+// A reversal the plugin applied never cancels again: the merchant may reopen the order, and the same read, newer, changes
+// nothing but the revision noted.
+shop();
+bound();
+paymenthood(['readyForFulfillment' => false, 'refundedAmount' => ['value' => '25.00', 'currency' => 'EUR']]);
+liveEvent();
+$cancelled = Shop::$orders[ORDER_ID]->status_id;
+Shop::$orders[ORDER_ID]->status_id = 1;
+paymenthood(['readyForFulfillment' => false, 'refundedAmount' => ['value' => '25.00', 'currency' => 'EUR'], 'revision' => '639010134724420000']);
+liveEvent();
+check('an order a refund in whole cancelled, reopened by the merchant: the same refund read again, newer, never cancels it again',
+    $cancelled === 5 && Shop::$orders[ORDER_ID]->status_id === 1 && Shop::$statusChanges === [] && Shop::$history === []
+    && (Shop::paymentParams(ORDER_ID)['ph_revision'] ?? '') === '639010134724420000');
+
+// The very revision 1.2.0 processed with a reversal and no line: its line now, never a change of status.
+foreach ([5 => 'cancelled', 1 => 'reopened since'] as $status => $what) {
+    shop();
+    bound(['ph_revision' => '639010134724410000']);
+    Shop::$orders[ORDER_ID]->status_id = $status;
+    paymenthood(['readyForFulfillment' => false, 'refundedAmount' => ['value' => '25.00', 'currency' => 'EUR']]);
+    liveEvent();
+    check("a refund in whole at the very revision 1.2.0 processed, the order $what: its line now, its status as it is",
+        Shop::$orders[ORDER_ID]->status_id === $status && Shop::$statusChanges === ['history 1001 ' . $status]
+        && Shop::$history === ["Order status kept by PaymentHood Webhook process: its money went back.\nPayment State: refunded\n"
+        . "Captured: 25.00 EUR\nRefunded: 25.00 EUR\nTransaction ID: " . PAYMENT_ID]);
+    liveEvent();
+    check('... once', Shop::$history === [] && Shop::$statusChanges === []);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
