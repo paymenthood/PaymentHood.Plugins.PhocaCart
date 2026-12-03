@@ -1,22 +1,19 @@
 <?php
 /**
- * Where the shop's connection to a Paymenthood project is kept.
+ * Where the shop's connection to a PaymentHood project is kept.
  *
- * The connection is the project id and name, both app ids, both API keys, both
- * webhook signing secrets and the shop's own two webhook tokens. It is one JSON
- * object in the `custom_data` column of the plugin's own row in #__extensions,
- * and never in the plugin's params, because Joomla's settings form is bound to
- * params and saves params:
+ * The connection is the project id and name and, for each of the project's two apps (live and sandbox), the app's id, the
+ * shop the store joined in it, the shop's key of the merchant API v2, the shop's webhook signing secret and the store's own
+ * webhook token. It is one JSON object in the `custom_data` column of the plugin's own row in #__extensions, and never in
+ * the plugin's params, because Joomla's settings form is bound to params and saves params:
  *
- *  - nothing of the connection can be in the admin page, not even as a hidden
- *    field, as the form never sees it;
- *  - a Save of the settings writes the form's own fields only, so it can drop
- *    neither a key nor a webhook token (it used to drop the webhook tokens, and
- *    every webhook then got 401);
+ *  - nothing of the connection can be in the admin page, not even as a hidden field, as the form never sees it;
+ *  - a Save of the settings writes the form's own fields only, so it can drop neither a key nor a webhook token;
  *  - one UPDATE writes or removes the whole connection, never a part of it.
  *
- * Earlier versions kept it in params. load() carries such a connection over, so
- * an update of the plugin does not take a connected shop offline.
+ * A connection made by an earlier version holds tokens of the merchant API v1, which this version does not call, in
+ * custom_data (1.1.0) or in params (1.0.0): it is no connection (load() gives none), the settings page asks for a new
+ * connect (needsReconnect()), and a connect or a disconnect takes 1.0.0's tokens out of params.
  */
 
 namespace Joomla\Plugin\PhocacartPayment\Paymenthood\Helper;
@@ -24,41 +21,52 @@ namespace Joomla\Plugin\PhocacartPayment\Paymenthood\Helper;
 \defined('_JEXEC') or die;
 
 use Joomla\CMS\Factory;
-use Joomla\CMS\Log\Log;
 
+use function array_diff_key;
+use function array_filter;
 use function array_flip;
 use function array_intersect_key;
 use function is_array;
 use function is_string;
 use function json_decode;
 use function json_encode;
+use function str_starts_with;
 
 final class ConnectionStore
 {
     /** The connection's key inside custom_data. */
     private const DATA_KEY = 'paymenthood_connection';
 
+    /** How every key of the merchant API v2 begins (ph_live_..., ph_sandbox_...); a v1 token does not. */
+    private const KEY_PREFIX = 'ph_';
+
     /** Without every one of these there is no connection. */
     private const REQUIRED_FIELDS = [
         'project_id',
         'live_app_id',
+        'live_shop_id',
         'live_token',
-        'sandbox_app_id',
-        'sandbox_token',
-    ];
-
-    private const OPTIONAL_FIELDS = [
-        'project_name',
         'live_webhook_signing_secret',
         'live_webhook_secret',
+        'sandbox_app_id',
+        'sandbox_shop_id',
+        'sandbox_token',
         'sandbox_webhook_signing_secret',
         'sandbox_webhook_secret',
     ];
 
     /**
-     * What earlier versions kept in the plugin's params, under the names the connection still uses.
-     * They knew no project name and no webhook signing secret.
+     * The site's own address (site_url) is the one the connect stored, from the administrator's own request; an app's
+     * {mode}_events_subscribed is '1' once its shop's events address is registered.
      */
+    private const OPTIONAL_FIELDS = [
+        'project_name',
+        'site_url',
+        'live_events_subscribed',
+        'sandbox_events_subscribed',
+    ];
+
+    /** What version 1.0.0 kept of a connection in the plugin's params, its v1 tokens among them. */
     private const LEGACY_PARAMS = [
         'project_id',
         'live_app_id',
@@ -73,26 +81,50 @@ final class ConnectionStore
     private static ?array $connection = null;
 
     /**
-     * The stored connection, every field a string, or [] when the shop is not connected.
+     * The stored connection, every field a string, or [] when the shop is not connected, or is by an earlier version.
+     * Where the database cannot be read, [] (and tried again with the next call), or with $strict a \RuntimeException:
+     * a webhook must not take a failure for a shop that is not connected.
      *
      * @return array<string, string>
      */
-    public static function load(): array
+    public static function load(bool $strict = false): array
     {
         if (self::$connection !== null) {
             return self::$connection;
         }
 
+        try {
+            $row = self::readPluginRow();
+        } catch (\Exception $e) {
+            if ($strict) {
+                throw new \RuntimeException('The stored connection could not be read: ' . $e->getMessage(), 0, $e);
+            }
+
+            return [];
+        }
+
+        return self::$connection = self::complete($row ? self::storedIn($row) : null);
+    }
+
+    /**
+     * Whether a connection of an earlier version is stored, which this version cannot use: v1 tokens in custom_data, or
+     * in the params where version 1.0.0 kept them.
+     */
+    public static function needsReconnect(): bool
+    {
+        if (self::load() !== []) {
+            return false;
+        }
+
         $row = self::getPluginRow();
 
         if (!$row) {
-            return self::$connection = [];
+            return false;
         }
 
-        $data       = json_decode((string) ($row->custom_data ?? ''), true);
-        $connection = self::complete(is_array($data) ? ($data[self::DATA_KEY] ?? null) : null);
+        $stored = self::storedIn($row);
 
-        return self::$connection = self::carryOver($row, $connection);
+        return (is_array($stored) && $stored !== []) || self::legacyParams($row) !== [];
     }
 
     /**
@@ -114,29 +146,53 @@ final class ConnectionStore
 
     /**
      * The plugin's own row in #__extensions (extension_id, enabled, params, custom_data),
-     * found by the plugin's name and never by an id taken from a request.
+     * found by the plugin's name and never by an id taken from a request. Null where it cannot be read.
      */
     public static function getPluginRow(): ?object
     {
         try {
-            $db    = Factory::getDbo();
-            $query = $db->getQuery(true)
-                ->select($db->quoteName(['extension_id', 'enabled', 'params', 'custom_data']))
-                ->from($db->quoteName('#__extensions'))
-                ->where($db->quoteName('element') . ' = ' . $db->quote('paymenthood'))
-                ->where($db->quoteName('type')    . ' = ' . $db->quote('plugin'))
-                ->where($db->quoteName('folder')  . ' = ' . $db->quote('pcp'));
-            $db->setQuery($query);
-
-            return $db->loadObject() ?: null;
+            return self::readPluginRow();
         } catch (\Exception $e) {
             return null;
         }
     }
 
+    /** The plugin's own row, or null where there is none: a database that fails throws. */
+    private static function readPluginRow(): ?object
+    {
+        $db    = Factory::getDbo();
+        $query = $db->getQuery(true)
+            ->select($db->quoteName(['extension_id', 'enabled', 'params', 'custom_data']))
+            ->from($db->quoteName('#__extensions'))
+            ->where($db->quoteName('element') . ' = ' . $db->quote('paymenthood'))
+            ->where($db->quoteName('type')    . ' = ' . $db->quote('plugin'))
+            ->where($db->quoteName('folder')  . ' = ' . $db->quote('pcp'));
+        $db->setQuery($query);
+
+        return $db->loadObject() ?: null;
+    }
+
+    /** What custom_data holds of a connection, whole or not, or null. */
+    private static function storedIn(object $row): ?array
+    {
+        $data = json_decode((string) ($row->custom_data ?? ''), true);
+
+        return is_array($data) && is_array($data[self::DATA_KEY] ?? null) ? $data[self::DATA_KEY] : null;
+    }
+
+    /** What version 1.0.0 left of a connection in the plugin's params: its values that are there. */
+    private static function legacyParams(object $row): array
+    {
+        $params = json_decode((string) ($row->params ?? ''), true);
+
+        return is_array($params)
+            ? array_filter(array_intersect_key($params, array_flip(self::LEGACY_PARAMS)), static fn ($value): bool => is_string($value) && $value !== '')
+            : [];
+    }
+
     /**
-     * A connection with all its fields as strings, or [] when a required one is missing:
-     * a part of a connection is never used and never stored.
+     * A connection with all its fields as strings, or [] when a required one is missing or a key is not of the merchant
+     * API v2: a part of a connection, or one this version cannot call with, is never used and never stored.
      *
      * @param  mixed $stored
      * @return array<string, string>
@@ -159,6 +215,10 @@ final class ConnectionStore
             $connection[$field] = $value;
         }
 
+        if (!str_starts_with($connection['live_token'], self::KEY_PREFIX) || !str_starts_with($connection['sandbox_token'], self::KEY_PREFIX)) {
+            return [];
+        }
+
         foreach (self::OPTIONAL_FIELDS as $field) {
             $value              = $stored[$field] ?? '';
             $connection[$field] = is_string($value) ? $value : '';
@@ -168,70 +228,9 @@ final class ConnectionStore
     }
 
     /**
-     * Deals with what an earlier version left in the plugin's params, and gives the connection to use.
-     *
-     * A whole connection there (the project id, both app ids and both keys, with the webhook tokens it
-     * had) is carried over as it is, all of it at once, when nothing is stored in the new place yet.
-     * Its project name is not known and stays empty. A part of a connection is not carried over.
-     * The old values go from params only after that: once the connection is in its new place, or
-     * when there was nothing whole to carry.
-     *
-     * @param  array<string, string> $connection  What custom_data holds
-     * @return array<string, string>
+     * Writes the connection into custom_data, or takes it out when it is null, and in the same UPDATE takes 1.0.0's
+     * connection out of params, where it is: the settings themselves stay.
      */
-    private static function carryOver(object $row, array $connection): array
-    {
-        $params = json_decode((string) ($row->params ?? ''), true);
-        $legacy = is_array($params) ? array_intersect_key($params, array_flip(self::LEGACY_PARAMS)) : [];
-
-        // The usual case: nothing of an earlier version is there, and nothing is written.
-        if ($legacy === []) {
-            return $connection;
-        }
-
-        if ($connection !== []) {
-            // Already carried over, or connected since: only the old values are left to remove.
-            self::removeLegacyParams($row);
-
-            return $connection;
-        }
-
-        $whole = self::complete($legacy);
-
-        if ($whole === []) {
-            // Empty values are what an earlier version installed for a shop that was never connected:
-            // only values that are there, without making a whole connection, are worth a line in the log.
-            $hadValues = false;
-
-            foreach ($legacy as $value) {
-                $hadValues = $hadValues || (is_string($value) && $value !== '');
-            }
-
-            if (self::removeLegacyParams($row) && $hadValues) {
-                self::log('Connection: a part of a connection left by an earlier version was removed from the settings. The shop is not connected.', Log::WARNING);
-            }
-
-            return [];
-        }
-
-        $legacy = $whole;
-
-        // write() removes the old values itself, after the connection is in its new place.
-        if (!self::write($legacy)) {
-            self::log('Connection: the connection of an earlier version could not be carried over. It stays in the settings and is used from there for now. projectId=' . $legacy['project_id'], Log::ERROR);
-
-            return $legacy;
-        }
-
-        self::log(
-            'Connection: carried over from an earlier version. projectId=' . $legacy['project_id']
-            . ' liveAppId=' . $legacy['live_app_id'] . ' sandboxAppId=' . $legacy['sandbox_app_id']
-        );
-
-        return $legacy;
-    }
-
-    /** Writes the connection into custom_data, or takes it out when it is null. */
     private static function write(?array $connection): bool
     {
         $row = self::getPluginRow();
@@ -253,20 +252,27 @@ final class ConnectionStore
             $data[self::DATA_KEY] = $connection;
         }
 
-        $json = $data === [] ? '' : json_encode($data);
+        $json   = $data === [] ? '' : json_encode($data);
+        $params = json_decode((string) ($row->params ?? ''), true);
+        $legacy = is_array($params) && array_intersect_key($params, array_flip(self::LEGACY_PARAMS)) !== [];
+        $kept   = $legacy ? json_encode(array_diff_key($params, array_flip(self::LEGACY_PARAMS)) ?: new \stdClass()) : '';
 
-        if ($json === false) {
+        if ($json === false || $kept === false) {
             return false;
         }
 
         try {
-            $db = Factory::getDbo();
-            $db->setQuery(
-                $db->getQuery(true)
-                    ->update($db->quoteName('#__extensions'))
-                    ->set($db->quoteName('custom_data') . ' = ' . $db->quote($json))
-                    ->where($db->quoteName('extension_id') . ' = ' . (int) $row->extension_id)
-            );
+            $db    = Factory::getDbo();
+            $query = $db->getQuery(true)
+                ->update($db->quoteName('#__extensions'))
+                ->set($db->quoteName('custom_data') . ' = ' . $db->quote($json))
+                ->where($db->quoteName('extension_id') . ' = ' . (int) $row->extension_id);
+
+            if ($legacy) {
+                $query->set($db->quoteName('params') . ' = ' . $db->quote($kept));
+            }
+
+            $db->setQuery($query);
             $db->execute();
         } catch (\Exception $e) {
             return false;
@@ -274,65 +280,6 @@ final class ConnectionStore
 
         self::$connection = $connection ?? [];
 
-        // What an earlier version left in params goes now that the row holds what is right.
-        // Left there, it would come back as the connection after a disconnect.
-        self::removeLegacyParams($row);
-
         return true;
-    }
-
-    /**
-     * Takes the values of an earlier version out of the plugin's params; the settings themselves stay.
-     * Returns true when params holds none of them afterwards.
-     */
-    private static function removeLegacyParams(object $row): bool
-    {
-        $params = json_decode((string) ($row->params ?? ''), true);
-
-        if (!is_array($params) || array_intersect_key($params, array_flip(self::LEGACY_PARAMS)) === []) {
-            return true;
-        }
-
-        foreach (self::LEGACY_PARAMS as $name) {
-            unset($params[$name]);
-        }
-
-        $json = $params === [] ? '{}' : json_encode($params);
-
-        if ($json === false) {
-            return false;
-        }
-
-        try {
-            $db = Factory::getDbo();
-            $db->setQuery(
-                $db->getQuery(true)
-                    ->update($db->quoteName('#__extensions'))
-                    ->set($db->quoteName('params') . ' = ' . $db->quote($json))
-                    ->where($db->quoteName('extension_id') . ' = ' . (int) $row->extension_id)
-            );
-            $db->execute();
-        } catch (\Exception $e) {
-            // Tried again with the next request; a Save of the settings drops them as well.
-            return false;
-        }
-
-        return true;
-    }
-
-    private static function log(string $message, int $priority = Log::INFO): void
-    {
-        static $registered = false;
-
-        if (!$registered) {
-            Log::addLogger(
-                ['text_file' => 'plg_pcp_paymenthood.php'],
-                Log::ALL,
-                ['plg_pcp_paymenthood']
-            );
-            $registered = true;
-        }
-
-        Log::add($message, $priority, 'plg_pcp_paymenthood');
     }
 }

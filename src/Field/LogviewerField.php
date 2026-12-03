@@ -1,6 +1,6 @@
 <?php
 /**
- * Custom form field — renders the Paymenthood log file inside the plugin
+ * Custom form field — renders the PaymentHood log file inside the plugin
  * settings page so the admin never has to leave the browser.
  */
 

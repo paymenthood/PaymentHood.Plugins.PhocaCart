@@ -1,6 +1,7 @@
 <?php
 // Plain-PHP checks for connecting the shop to a Paymenthood project: who may start, complete and remove a connection,
-// what is stored and when, and what never reaches a log, a message or the settings page. No Joomla needed:
+// what is asked of the console and stored, when the shops are told their events address, and what never reaches a log, a
+// message or the settings page. No Joomla needed:
 //   php tests/connect-check.php
 // Exits 1 when an expectation fails.
 //
@@ -28,8 +29,10 @@ define('JVERSION', '5.0.3');
 
 require __DIR__ . '/support/fake-joomla.php';
 require __DIR__ . '/../src/Helper/AdminTheme.php';
+require __DIR__ . '/../src/Helper/ApiClient.php';
 require __DIR__ . '/../src/Helper/AssetVersion.php';
 require __DIR__ . '/../src/Helper/ConnectionStore.php';
+require __DIR__ . '/../src/Helper/ProviderIconHelper.php';
 require __DIR__ . '/../src/Helper/WebhookSignature.php';
 require __DIR__ . '/../src/Extension/Paymenthood.php';
 require __DIR__ . '/../src/Field/SetupbuttonField.php';
@@ -39,24 +42,96 @@ const CONNECT_QUERY = ['option' => 'com_ajax', 'group' => 'pcp', 'plugin' => 'pa
 const PUBLIC_QUERY  = ['option' => 'com_ajax', 'group' => 'pcp', 'plugin' => 'paymenthood', 'format' => 'raw'];
 const PROJECT_A     = '5f0c9a1e-2b3c-4d5e-8f90-a1b2c3d4e5f6';
 const PROJECT_B     = '0a1b2c3d-4e5f-4a6b-9c8d-7e6f5a4b3c2d';
+const EVENTS_URL    = 'https://shop.example/index.php?option=com_phocacart&view=response&task=response.paymentwebhook&type=paymenthood';
 
-// The public checkout action ends with exit, so it runs in a process of its own (see the end of this file).
-if (($argv[1] ?? '') === 'child-checkoutmethods') {
+/** The id of the shop a project's app joined: a GUID, as the console gives it. */
+function shopIdOf(string $prefix, string $mode): string
+{
+    $hash = md5($prefix . '/' . $mode);
+
+    return substr($hash, 0, 8) . '-' . substr($hash, 8, 4) . '-4' . substr($hash, 13, 3) . '-8' . substr($hash, 17, 3) . '-' . substr($hash, 20, 12);
+}
+
+/** A connection as this version stores it, of a project whose apps and keys begin with $prefix. */
+function v2Connection(string $prefix): array
+{
+    $connection = ['project_id' => PROJECT_A, 'project_name' => 'Shop A'];
+
+    foreach (['live', 'sandbox'] as $mode) {
+        $connection[$mode . '_app_id']                 = $prefix . ($mode === 'live' ? 'app' : 'app_sandbox');
+        $connection[$mode . '_shop_id']                = shopIdOf($prefix, $mode);
+        $connection[$mode . '_token']                  = 'ph_' . $mode . '_' . $prefix . '_key';
+        $connection[$mode . '_webhook_signing_secret'] = 'whsec_' . $prefix . '_' . $mode;
+        $connection[$mode . '_webhook_secret']         = str_repeat($mode === 'live' ? '1' : '2', 64);
+        $connection[$mode . '_events_subscribed']      = '1';
+    }
+
+    return $connection + ['site_url' => 'https://shop.example/'];
+}
+
+/** A connection as version 1.1.0 stored it: v1 tokens, and no shop. */
+function v1Connection(): array
+{
+    return [
+        'project_id'                     => PROJECT_B,
+        'project_name'                   => 'Shop B',
+        'live_app_id'                    => 'oldapp',
+        'live_token'                     => 'old.live.v1token',
+        'live_webhook_signing_secret'    => 'whsec_old_live',
+        'live_webhook_secret'            => 'oldlivewebhooktoken',
+        'sandbox_app_id'                 => 'oldapp_sandbox',
+        'sandbox_token'                  => 'old.sandbox.v1token',
+        'sandbox_webhook_signing_secret' => 'whsec_old_sandbox',
+        'sandbox_webhook_secret'         => 'oldsandboxwebhooktoken',
+    ];
+}
+
+// The public checkout action ends with exit, so it runs in a process of its own (see the end of this file). It prints its
+// answer, then a line of the calls it made: each one's address, and whether it carried the sandbox app's key, or any.
+if (str_starts_with($argv[1] ?? '', 'child-checkoutmethods')) {
+    // Phoca Cart's currency of the visitor's cart.
+    class PhocacartCurrency
+    {
+        public static function getCurrency($id = 0, $orderId = 0)
+        {
+            return (object) ['id' => 1, 'code' => 'EUR'];
+        }
+    }
+
+    $variant = $argv[1];
+
     World::reset();
     World::$client = 'site';
     World::$user   = World::guest();
-    World::$row->custom_data = json_encode(['paymenthood_connection' => [
-        'project_id'     => PROJECT_A,
-        'live_app_id'    => 'liveapp',
-        'live_token'     => 'live.key',
-        'sandbox_app_id' => 'sandboxapp',
-        'sandbox_token'  => 'sandbox.key',
-    ]]);
-    World::$http = static function (string $method, string $url, $body, array $headers): array {
-        return [200, json_encode([['checkoutMethod' => 'CreditCard', 'askedAt' => $url, 'askedWith' => $headers['Authorization'] ?? '']])];
+    World::$row->custom_data = json_encode(['paymenthood_connection' => $variant === 'child-checkoutmethods-v1' ? v1Connection() : v2Connection('')]);
+    World::$http = static function (string $method, string $url, $body, array $headers) use ($variant) {
+        if (strpos($url, '/payment-profiles?currency=') !== false) {
+            return $variant === 'child-checkoutmethods-unread'
+                ? new RuntimeException('Could not resolve host: merchant-api.paymenthood.com')
+                : [200, json_encode([['profileId' => 'p1', 'providerType' => 'Stripe', 'currency' => 'EUR']])];
+        }
+
+        return [200, json_encode([
+            ['checkoutMethod' => 'CreditCard', 'paymentCheckoutMethodItems' => [
+                ['paymentProfile' => ['paymentProvider' => ['provider' => 'Stripe', 'iconUri1' => 'data:image/png;base64,AAAA']]],
+                ['paymentProfile' => ['paymentProvider' => ['provider' => 'Adyen', 'iconUri1' => 'data:image/png;base64,BBBB']]],
+            ]],
+            ['checkoutMethod' => 'ProviderHostedPage', 'paymentCheckoutMethodItems' => [
+                ['paymentProfile' => ['paymentProvider' => ['provider' => 'PayPal', 'iconUri1' => 'data:image/png;base64,CCCC']]],
+            ]],
+        ])];
     };
     World::request('GET', PUBLIC_QUERY + ['shop' => 'phocacart', 'action' => 'checkoutmethods']);
-    (new Paymenthood())->onAjaxPaymenthood(new Event('onAjaxPaymenthood'));
+
+    register_shutdown_function(static function (): void {
+        echo "\n" . json_encode(array_map(static fn (array $call): array => [
+            'url'        => $call['url'],
+            'sandboxKey' => ($call['headers']['Authorization'] ?? '') === 'Bearer ph_sandbox__key',
+            'withKey'    => isset($call['headers']['Authorization']),
+        ], World::$httpCalls));
+    });
+
+    (new Paymenthood())->onAjaxPaymenthood(new Event('onAjaxPaymentHood'));
 
     exit(3); // not reached: the action ends the request itself
 }
@@ -129,17 +204,17 @@ function run(string $event, string $method, array $query = [], array $post = [],
 
 function start(?array $post = null, string $method = 'POST', array $query = []): string
 {
-    return run('onAjaxPaymenthoodPhocacart', $method, CONNECT_QUERY + ['action' => 'connect'] + $query, $post ?? [World::FORM_TOKEN => '1']);
+    return run('onAjaxPaymentHoodPhocacart', $method, CONNECT_QUERY + ['action' => 'connect'] + $query, $post ?? [World::FORM_TOKEN => '1']);
 }
 
 function comeBack(array $query, string $method = 'GET'): string
 {
-    return run('onAjaxPaymenthoodPhocacart', $method, CONNECT_QUERY + ['action' => 'connectreturn'] + $query);
+    return run('onAjaxPaymentHoodPhocacart', $method, CONNECT_QUERY + ['action' => 'connectreturn'] + $query);
 }
 
 function disconnect(?array $post = null): string
 {
-    return run('onAjaxPaymenthoodPhocacart', 'POST', CONNECT_QUERY + ['action' => 'disconnect'], $post ?? [World::FORM_TOKEN => '1']);
+    return run('onAjaxPaymentHoodPhocacart', 'POST', CONNECT_QUERY + ['action' => 'disconnect'], $post ?? [World::FORM_TOKEN => '1']);
 }
 
 /** The pending connect in the session, its state and verifier noted as secrets. */
@@ -186,42 +261,51 @@ function settingsUrl(): string
     return World::$base . 'index.php?option=com_plugins&task=plugin.edit&extension_id=' . World::EXTENSION_ID;
 }
 
-/** The answer of POST /api/projects/{id}/connections for a project whose apps and keys begin with $prefix. */
-function projectAnswer(string $projectId, string $name, string $prefix, int $issue = 1): string
+/**
+ * The answer of POST /api/projects/{id}/connections to a v2 connect, for a project whose apps and keys begin with $prefix,
+ * and whose shops are $shop's.
+ */
+function projectAnswer(string $projectId, string $name, string $prefix, int $issue = 1, ?string $shop = null): string
 {
-    return json_encode([
-        'projectId'   => $projectId,
-        'projectName' => $name,
-        'apps'        => [
-            [
-                'appId'                => $prefix . 'app',
-                'authorizationCode'    => secret($prefix . '.live.key' . $issue),
-                'webhookSigningSecret' => secret('whsec_' . $prefix . '_live'),
-                'isSandbox'            => false,
-            ],
-            [
-                'appId'                => $prefix . 'app_sandbox',
-                'authorizationCode'    => secret($prefix . '.sandbox.key' . $issue),
-                'webhookSigningSecret' => secret('whsec_' . $prefix . '_sandbox'),
-                'isSandbox'            => true,
-            ],
-        ],
-    ]);
+    $apps = [];
+
+    foreach (['live' => false, 'sandbox' => true] as $mode => $isSandbox) {
+        $key    = secret('ph_' . $mode . '_' . $prefix . '_key' . $issue);
+        $apps[] = [
+            'appId'                => $prefix . ($isSandbox ? 'app_sandbox' : 'app'),
+            'shopId'               => shopIdOf($shop ?? $prefix, $mode),
+            'authorizationCode'    => $key,
+            'apiKey'               => $key,
+            'webhookSigningSecret' => secret('whsec_' . $prefix . '_' . $mode),
+            'isSandbox'            => $isSandbox,
+        ];
+    }
+
+    return json_encode(['projectId' => $projectId, 'projectName' => $name, 'apps' => $apps]);
 }
 
-/** Paymenthood's side: the project API answers $code and $body; an app's PATCH answers $patchCode. */
-function paymenthoodAnswers(int $code, string $body, int $patchCode = 200): void
+/**
+ * Paymenthood's side: the project API answers $code and $body; a shop's event subscription answers $putCode; an app has a
+ * gateway or none (the console's anonymous list of its checkout methods), and is active or not (v2's app, whose own
+ * isSetupCompleted, the console's onboarding, says no to show it is not what the settings ask).
+ */
+function paymenthoodAnswers(int $code, string $body, int $putCode = 200, bool $hasGateway = true, bool $isActive = true, ?array $appAnswer = null): void
 {
-    World::$http = static function (string $method, string $url) use ($code, $body, $patchCode) {
+    World::$http = static function (string $method, string $url) use ($code, $body, $putCode, $hasGateway, $isActive, $appAnswer) {
         if ($method === 'POST' && substr($url, -12) === '/connections') {
             return [$code, $body];
         }
 
-        if ($method === 'PATCH') {
-            return [$patchCode, ''];
+        if ($method === 'PUT') {
+            return [$putCode, $putCode < 300 ? '{"url":"' . EVENTS_URL . '","authorizationHeaderScheme":"Bearer","authorizationHeaderParameter":"****","isSigningEnabled":true}'
+                : '{"typeName":"System.ArgumentException","message":"An events address is https."}'];
         }
 
-        return [200, '{"isConnectFirstGateway":true,"isActive":true}'];
+        if (str_ends_with($url, '/payment-checkout-methods')) {
+            return [200, $hasGateway ? '[{"checkoutMethod":"ProviderHostedPage","paymentCheckoutMethodItems":[]}]' : '[]'];
+        }
+
+        return $appAnswer ?? [200, json_encode(['appId' => 'x', 'isSandbox' => false, 'isActive' => $isActive, 'isSetupCompleted' => false])];
     };
 }
 
@@ -248,6 +332,23 @@ function invokePrivate(string $method)
     $reflection->setAccessible(true);
 
     return $reflection->invoke(new Paymenthood());
+}
+
+/**
+ * What the public checkout action answered, run in a process of its own (see its start at the top of this file), and the
+ * calls it made: [its answer decoded, the calls].
+ */
+function checkoutMethodsInChild(string $child): array
+{
+    $printed = explode("\n", (string) shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__FILE__) . ' ' . escapeshellarg($child)), 2);
+
+    return [json_decode($printed[0], true), json_decode($printed[1] ?? '', true) ?? []];
+}
+
+foreach (v1Connection() as $field => $value) {
+    if (str_ends_with($field, '_token') || str_ends_with($field, '_secret')) {
+        secret($value);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -323,6 +424,8 @@ $redirect = (string) World::$redirect;
 parse_str((string) parse_url($redirect, PHP_URL_QUERY), $consoleQuery);
 $returnUrl = (string) ($consoleQuery['returnUrl'] ?? '');
 check('the browser goes to the console\'s connect page', strpos($redirect, 'https://console.paymenthood.com/connect?returnUrl=') === 0);
+check('which is asked for the keys of the merchant API v2', ($consoleQuery['apiVersion'] ?? '') === '2'
+    && array_keys($consoleQuery) === ['returnUrl', 'codeChallenge', 'apiVersion']);
 check('the state is 32 random bytes in hex', $pending !== null && preg_match('/^[0-9a-f]{64}$/D', $pending['state']) === 1);
 check('the verifier is 32 random bytes in base64url without padding', $pending !== null
     && preg_match('/^[A-Za-z0-9_-]{43}$/D', $pending['code_verifier']) === 1);
@@ -333,6 +436,7 @@ check('the return address is the administrator callback with the state', $return
 check('the verifier and the form token are not in the address', strpos($redirect, $pending['code_verifier']) === false
     && strpos($redirect, World::FORM_TOKEN) === false);
 check('the pending connect names its administrator and its time', $pending['user_id'] === 7 && abs(time() - $pending['created']) <= 2);
+check('and the site\'s own address, as this administrator\'s request gives it', $pending['site_url'] === 'https://shop.example/');
 check('starting stores nothing and calls nobody', World::$dbWrites === [] && World::$httpCalls === []);
 
 $firstState = $pending['state'];
@@ -454,7 +558,7 @@ $returnQuery = ['paymenthood_state' => $pending['state'], 'projectId' => PROJECT
 comeBack($returnQuery);
 $connection = stored();
 $post       = callsOf('POST');
-$patches    = callsOf('PATCH');
+$puts       = callsOf('PUT');
 
 check('the server is called once, at the project\'s connections', count($post) === 1
     && $post[0]['url'] === 'https://console-api.paymenthood.com/api/projects/' . PROJECT_A . '/connections');
@@ -462,32 +566,46 @@ check('with the code as the bearer token and JSON both ways', count($post) === 1
     && ($post[0]['headers']['Authorization'] ?? '') === 'Bearer console.code.A'
     && ($post[0]['headers']['Content-Type'] ?? '') === 'application/json'
     && ($post[0]['headers']['Accept'] ?? '') === 'application/json');
-check('and the verifier of this connect in its body', count($post) === 1
-    && json_decode((string) $post[0]['body'], true) === ['codeVerifier' => $pending['code_verifier']]);
+check('and the verifier of this connect and the merchant API v2 in its body', count($post) === 1
+    && json_decode((string) $post[0]['body'], true) === ['codeVerifier' => $pending['code_verifier'], 'apiVersion' => 2]);
 check('the pending connect was gone before the server was called', count($post) === 1 && $post[0]['pendingConnect'] === null
     && pending() === null);
-check('the whole answer is stored, and nothing else of a connection', $connection !== null
+check('the whole answer is stored, and nothing else of a connection: each app\'s id, shop, v2 key and signing secret',
+    $connection !== null
     && $connection['project_id'] === PROJECT_A && $connection['project_name'] === 'Shop <A>'
-    && $connection['live_app_id'] === 'aapp' && $connection['live_token'] === 'a.live.key1'
-    && $connection['live_webhook_signing_secret'] === 'whsec_a_live'
-    && $connection['sandbox_app_id'] === 'aapp_sandbox' && $connection['sandbox_token'] === 'a.sandbox.key1'
-    && $connection['sandbox_webhook_signing_secret'] === 'whsec_a_sandbox' && count($connection) === 10);
+    && $connection['live_app_id'] === 'aapp' && $connection['live_shop_id'] === shopIdOf('a', 'live')
+    && $connection['live_token'] === 'ph_live_a_key1' && $connection['live_webhook_signing_secret'] === 'whsec_a_live'
+    && $connection['sandbox_app_id'] === 'aapp_sandbox' && $connection['sandbox_shop_id'] === shopIdOf('a', 'sandbox')
+    && $connection['sandbox_token'] === 'ph_sandbox_a_key1' && $connection['sandbox_webhook_signing_secret'] === 'whsec_a_sandbox'
+    && count($connection) === 15);
+check('with the site\'s own address the connect started from, and both apps\' events noted as registered', $connection !== null
+    && $connection['site_url'] === 'https://shop.example/' && $connection['live_events_subscribed'] === '1'
+    && $connection['sandbox_events_subscribed'] === '1');
 check('each app gets a webhook token of its own, 32 random bytes in hex', $connection !== null
     && preg_match('/^[0-9a-f]{64}$/D', $connection['live_webhook_secret']) === 1
     && preg_match('/^[0-9a-f]{64}$/D', $connection['sandbox_webhook_secret']) === 1
     && $connection['live_webhook_secret'] !== $connection['sandbox_webhook_secret']);
-check('each app is told its webhook token, with its own key', count($patches) === 2
-    && $patches[0]['url'] === 'https://console-api.paymenthood.com/api/apps/aapp'
-    && $patches[0]['headers']['Authorization'] === 'Bearer a.live.key1'
-    && json_decode((string) $patches[0]['body'], true) === [
-        'webhookAuthorizationHeaderScheme'    => ['value' => 'Bearer'],
-        'webhookAuthorizationHeaderParameter' => ['value' => $connection['live_webhook_secret']],
+check('each app\'s shop is told its events address and its webhook token, with its own key', count($puts) === 2
+    && $puts[0]['url'] === 'https://console-api.paymenthood.com/api/apps/aapp/shops/' . shopIdOf('a', 'live') . '/event-subscription'
+    && $puts[0]['headers']['Authorization'] === 'Bearer ph_live_a_key1'
+    && ($puts[0]['headers']['Content-Type'] ?? '') === 'application/json'
+    && json_decode((string) $puts[0]['body'], true) === [
+        'url'                          => EVENTS_URL,
+        'authorizationHeaderScheme'    => 'Bearer',
+        'authorizationHeaderParameter' => $connection['live_webhook_secret'],
     ]
-    && $patches[1]['url'] === 'https://console-api.paymenthood.com/api/apps/aapp_sandbox'
-    && $patches[1]['headers']['Authorization'] === 'Bearer a.sandbox.key1'
-    && json_decode((string) $patches[1]['body'], true)['webhookAuthorizationHeaderParameter']['value'] === $connection['sandbox_webhook_secret']);
-check('the apps are told only after the connection is stored', array_search('PATCH', array_column(World::$httpCalls, 'method'), true) === 1
-    && World::$dbWrites === ['custom_data']);
+    && $puts[1]['url'] === 'https://console-api.paymenthood.com/api/apps/aapp_sandbox/shops/' . shopIdOf('a', 'sandbox') . '/event-subscription'
+    && $puts[1]['headers']['Authorization'] === 'Bearer ph_sandbox_a_key1'
+    && json_decode((string) $puts[1]['body'], true) === [
+        'url'                          => EVENTS_URL,
+        'authorizationHeaderScheme'    => 'Bearer',
+        'authorizationHeaderParameter' => $connection['sandbox_webhook_secret'],
+    ]);
+check('no app is patched, as version 1 did, and nothing else is called', callsOf('PATCH') === [] && count(World::$httpCalls) === 3);
+check('the shops are told only after the connection is stored, then which were told is stored', array_search('PUT', array_column(World::$httpCalls, 'method'), true) === 1
+    && World::$dbWrites === ['custom_data', 'custom_data']
+    && strpos((string) $puts[0]['storedAtCall'], 'ph_live_a_key1') !== false
+    && strpos((string) $puts[0]['storedAtCall'], '"live_events_subscribed":""') !== false);
 check('the settings are not written: the sandbox switch stays as it was', World::$row->params === '{"sandbox":"0","order_status_success":"5"}');
 check('the browser is left at the clean settings address', World::$redirect === settingsUrl());
 check('with the project named in the message, escaped', messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop &lt;A&gt;)');
@@ -500,7 +618,7 @@ check('the same return a second time connects nothing', messageKeys() === 'error
 World::reset();
 connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 check('a first connect leaves the sandbox switch at its default', World::$row->params === '{"sandbox":"1","order_status_success":"2"}'
-    && World::$dbWrites === ['custom_data']);
+    && World::$dbWrites === ['custom_data', 'custom_data']);
 
 World::reset();
 connect(PROJECT_A, json_encode(['projectId' => strtoupper(PROJECT_A), 'projectName' => '', 'apps' => json_decode(projectAnswer(PROJECT_A, '', 'a'), true)['apps']]));
@@ -513,20 +631,26 @@ section('A connect that fails after the server was asked: nothing is stored, and
 $apps = json_decode(projectAnswer(PROJECT_B, 'Shop B', 'b'), true)['apps'];
 
 $refusals = [
-    'the code has run out (401)'            => [401, '', 'PLG_PCP_PAYMENTHOOD_CONNECT_CODE_EXPIRED'],
-    'the code is not this connect\'s (403)' => [403, '', 'PLG_PCP_PAYMENTHOOD_CONNECT_REFUSED'],
-    'the project is closed (400)'           => [400, '{"typeName":"PaymentHood.Services.Exceptions.ProjectClosedException","message":"closed"}', 'PLG_PCP_PAYMENTHOOD_CONNECT_PROJECT_CLOSED'],
-    'another 400'                           => [400, '{"typeName":"ArgumentException"}', 'PLG_PCP_PAYMENTHOOD_CONNECT_API_ERROR(400)'],
-    'a server error (500)'                  => [500, 'oops', 'PLG_PCP_PAYMENTHOOD_CONNECT_API_ERROR(500)'],
-    'an answer that is not JSON'            => [200, 'OK', 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an answer for another project'         => [200, projectAnswer(PROJECT_A, 'Shop A', 'b'), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an answer without the project id'      => [200, json_encode(['projectName' => 'Shop B', 'apps' => $apps]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an answer with one app'                => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an answer with two live apps'          => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0], $apps[0]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an answer with three apps'             => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0], $apps[1], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an app without an id'                  => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [['appId' => ''] + $apps[0], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'an app without a key'                  => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0], array_diff_key($apps[1], ['authorizationCode' => 1])]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
-    'a key with a line break'               => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [['authorizationCode' => "key\r\nX: 1"] + $apps[0], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'the code has run out (401)'             => [401, '', 'PLG_PCP_PAYMENTHOOD_CONNECT_CODE_EXPIRED'],
+    'the code is not this connect\'s (403)'  => [403, '', 'PLG_PCP_PAYMENTHOOD_CONNECT_REFUSED'],
+    'the project is closed (400)'            => [400, '{"typeName":"PaymentHood.Services.Exceptions.ProjectClosedException","message":"closed"}', 'PLG_PCP_PAYMENTHOOD_CONNECT_PROJECT_CLOSED'],
+    'another 400'                            => [400, '{"typeName":"ArgumentException","message":"The code was made for the merchant API v1"}', 'PLG_PCP_PAYMENTHOOD_CONNECT_API_ERROR(400)'],
+    'a code used already (409)'              => [409, '{"typeName":"InvalidOperationException"}', 'PLG_PCP_PAYMENTHOOD_CONNECT_API_ERROR(409)'],
+    'a server error (500)'                   => [500, 'oops', 'PLG_PCP_PAYMENTHOOD_CONNECT_API_ERROR(500)'],
+    'an answer that is not JSON'             => [200, 'OK', 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an answer for another project'          => [200, projectAnswer(PROJECT_A, 'Shop A', 'b'), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an answer without the project id'       => [200, json_encode(['projectName' => 'Shop B', 'apps' => $apps]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an answer with one app'                 => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an answer with two live apps'           => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0], $apps[0]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an answer with three apps'              => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0], $apps[1], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an app without an id'                   => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [['appId' => ''] + $apps[0], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an app without a key'                   => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0], array_diff_key($apps[1], ['apiKey' => 1])]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an app with a v1 token for its key'     => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [['apiKey' => 'b.live.v1token', 'authorizationCode' => 'b.live.v1token'] + $apps[0], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'a live key for the sandbox app'         => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0], ['apiKey' => 'ph_live_b_key1'] + $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'a key with a line break'                => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [['apiKey' => "ph_live_key\r\nX: 1"] + $apps[0], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an app without a shop'                  => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [array_diff_key($apps[0], ['shopId' => 1]), $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'a shop id that is not a GUID'           => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0], ['shopId' => '../../apps'] + $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
+    'an app without a signing secret'        => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [$apps[0], array_diff_key($apps[1], ['webhookSigningSecret' => 1])]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
     'an app whose kind is not true or false' => [200, json_encode(['projectId' => PROJECT_B, 'projectName' => 'Shop B', 'apps' => [['isSandbox' => 'false'] + $apps[0], $apps[1]]]), 'PLG_PCP_PAYMENTHOOD_CONNECT_INVALID_RESPONSE'],
 ];
 
@@ -541,8 +665,9 @@ foreach ($refusals as $what => [$code, $body, $message]) {
     World::$dbWrites  = [];
     comeBack(['paymenthood_state' => $state, 'projectId' => PROJECT_B, 'authorizationCode' => secret('console.code.B')]);
     check("$what: the message says so", messageKeys() === 'error:' . $message && World::$redirect === settingsUrl());
-    check("$what: nothing is stored and no app is told", World::$row->custom_data === $before && World::$dbWrites === []
+    check("$what: nothing is stored and no shop is told", World::$row->custom_data === $before && World::$dbWrites === []
         && count(World::$httpCalls) === 1 && pending() === null);
+    check("$what: the log names no project the return named", strpos(implode("\n", World::$logs), PROJECT_B) === false);
 }
 
 World::reset();
@@ -579,16 +704,72 @@ $state = pending()['state'];
 World::$httpCalls     = [];
 World::$dbFailsWrites = true;
 comeBack(['paymenthood_state' => $state, 'projectId' => PROJECT_B, 'authorizationCode' => secret('console.code.B')]);
-check('the database refuses the write: the message says so, and no app is told', messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_SAVE_ERROR'
-    && World::$row->custom_data === $before && callsOf('PATCH') === []);
+check('the database refuses the write: the message says so, and no shop is told', messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_SAVE_ERROR'
+    && World::$row->custom_data === $before && callsOf('PUT') === []);
 
 World::reset();
-paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'), 500);
+paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'), 400);
 start();
 comeBack(['paymenthood_state' => pending()['state'], 'projectId' => PROJECT_A, 'authorizationCode' => secret('console.code.A')]);
-check('an app that cannot be told its webhook token: connected, with a warning', stored() !== null
-    && messageKeys() === 'warning:PLG_PCP_PAYMENTHOOD_CONNECT_WEBHOOK_WARNING(PLG_PCP_PAYMENTHOOD_MODE_LIVE, PLG_PCP_PAYMENTHOOD_MODE_SANDBOX)'
-        . ' | message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop A)');
+check('shops that cannot be told their events address: connected, and the connect says so as an error, with no word of success', stored() !== null
+    && messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_WEBHOOK_WARNING(PLG_PCP_PAYMENTHOOD_MODE_LIVE, PLG_PCP_PAYMENTHOOD_MODE_SANDBOX)');
+check('and the log says why, as PaymentHood said it', strpos(implode("\n", World::$logs), 'An events address is https.') !== false);
+check('neither app is noted as registered: checkout offers neither until a reconnect', stored()['live_events_subscribed'] === ''
+    && stored()['sandbox_events_subscribed'] === '' && invokePrivate('needsSetup') === true);
+World::$row->params = '{"sandbox":"0"}';
+World::request('GET');
+check('(in live mode either)', invokePrivate('needsSetup') === true);
+
+World::reset();
+paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+$answers     = World::$http;
+World::$http = static function (string $method, string $url, $body, array $headers) use ($answers) {
+    return $method === 'PUT' && strpos($url, '/apps/aapp_sandbox/') !== false
+        ? new RuntimeException('Operation timed out after 30001 milliseconds: console-api.paymenthood.com')
+        : $answers($method, $url, $body, $headers);
+};
+start();
+comeBack(['paymenthood_state' => pending()['state'], 'projectId' => PROJECT_A, 'authorizationCode' => secret('console.code.A')]);
+check('one shop that cannot be told: the error names its mode alone', messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_WEBHOOK_WARNING(PLG_PCP_PAYMENTHOOD_MODE_SANDBOX)'
+    && stored()['live_events_subscribed'] === '1' && stored()['sandbox_events_subscribed'] === '');
+World::request('GET');
+check('checkout is not offered in sandbox mode', invokePrivate('needsSetup') === true);
+World::$row->params = '{"sandbox":"0"}';
+World::request('GET');
+check('and is in live mode', invokePrivate('needsSetup') === false);
+
+World::reset();
+paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+start();
+$state       = pending()['state'];
+World::$base = 'https://another-host.example/administrator/';
+World::$httpCalls = [];
+comeBack(['paymenthood_state' => $state, 'projectId' => PROJECT_A, 'authorizationCode' => secret('console.code.A')]);
+check('the return\'s own host plays no part: the address stored and told is the one the connect started from', stored()['site_url'] === 'https://shop.example/'
+    && count(callsOf('PUT')) === 2 && json_decode((string) callsOf('PUT')[0]['body'], true)['url'] === EVENTS_URL);
+
+foreach ([
+    'https://www.shop.example' => ['https://www.shop.example/index.php?option=com_phocacart&view=response&task=response.paymentwebhook&type=paymenthood', 'an https $live_site makes the events address'],
+    'http://www.shop.example'  => [EVENTS_URL, 'a $live_site that is not https does not: the address the connect started from does'],
+] as $liveSite => [$eventsUrl, $what]) {
+    World::reset();
+    World::$config['live_site'] = $liveSite;
+    connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+    check($what, json_decode((string) (callsOf('PUT')[0]['body'] ?? ''), true)['url'] === $eventsUrl
+        && json_decode((string) (callsOf('PUT')[1]['body'] ?? ''), true)['url'] === $eventsUrl);
+}
+
+World::reset();
+paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+start();
+$withoutSite = pending();
+unset($withoutSite['site_url']);
+World::$session->set(World::PENDING_KEY, $withoutSite);
+World::$httpCalls = [];
+comeBack(['paymenthood_state' => $withoutSite['state'], 'projectId' => PROJECT_A, 'authorizationCode' => secret('console.code.A')]);
+check('a connect started without the site\'s address (by an earlier version) and no $live_site: connected, no shop told, and the error says so',
+    stored() !== null && stored()['site_url'] === '' && callsOf('PUT') === [] && stored()['live_events_subscribed'] === ''
+    && messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_WEBHOOK_WARNING(PLG_PCP_PAYMENTHOOD_MODE_LIVE, PLG_PCP_PAYMENTHOOD_MODE_SANDBOX)');
 
 // ---------------------------------------------------------------------------------------------------------------------
 section('Connecting again, and connecting to another project');
@@ -597,32 +778,43 @@ World::reset();
 connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a', 1));
 $first = stored();
 connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A renamed', 'a', 2), 'console.code.2');
-$again   = stored();
-$patches = callsOf('PATCH');
+$again = stored();
+$puts  = callsOf('PUT');
 check('the same project again is connected, not skipped: its new keys and name are stored', $again !== null
-    && $again['live_token'] === 'a.live.key2' && $again['sandbox_token'] === 'a.sandbox.key2' && $again['project_name'] === 'Shop A renamed');
-check('its apps keep their webhook tokens, and are told them again with the new keys', $again !== null
+    && $again['live_token'] === 'ph_live_a_key2' && $again['sandbox_token'] === 'ph_sandbox_a_key2' && $again['project_name'] === 'Shop A renamed');
+check('its shops keep their webhook tokens, and are told them again with the new keys', $again !== null
     && $again['live_webhook_secret'] === $first['live_webhook_secret'] && $again['sandbox_webhook_secret'] === $first['sandbox_webhook_secret']
-    && count($patches) === 2 && $patches[0]['headers']['Authorization'] === 'Bearer a.live.key2'
-    && json_decode((string) $patches[0]['body'], true)['webhookAuthorizationHeaderParameter']['value'] === $first['live_webhook_secret']);
+    && count($puts) === 2 && $puts[0]['headers']['Authorization'] === 'Bearer ph_live_a_key2'
+    && json_decode((string) $puts[0]['body'], true)['authorizationHeaderParameter'] === $first['live_webhook_secret']);
 check('and the message names no project that was replaced', messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop A renamed)');
 
-connect(PROJECT_B, projectAnswer(PROJECT_B, 'Shop B', 'b'), 'console.code.3');
-$other   = stored();
-$patches = callsOf('PATCH');
-check('another project replaces the connection whole', $other !== null && $other['project_id'] === PROJECT_B
-    && $other['live_app_id'] === 'bapp' && $other['sandbox_app_id'] === 'bapp_sandbox' && $other['live_token'] === 'b.live.key1');
-check('its apps get new webhook tokens, never those of the project before', $other !== null
-    && !in_array($other['live_webhook_secret'], [$first['live_webhook_secret'], $first['sandbox_webhook_secret']], true)
-    && !in_array($other['sandbox_webhook_secret'], [$first['live_webhook_secret'], $first['sandbox_webhook_secret']], true)
-    && json_decode((string) $patches[0]['body'], true)['webhookAuthorizationHeaderParameter']['value'] === $other['live_webhook_secret']);
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a', 3, 'a2'), 'console.code.3');
+$otherShops = stored();
+check('the same project, joined as other shops, gets new webhook tokens', $otherShops !== null
+    && $otherShops['live_shop_id'] === shopIdOf('a2', 'live')
+    && $otherShops['live_webhook_secret'] !== $first['live_webhook_secret']
+    && $otherShops['sandbox_webhook_secret'] !== $first['sandbox_webhook_secret']);
 
-$leftovers = array_filter(array_merge(array_values($first), array_values($again)), static function (string $value): bool {
-    return $value !== '' && strpos((string) World::$row->custom_data, $value) !== false;
-});
-check('nothing of the project before is left beside it', $leftovers === []);
+connect(PROJECT_B, projectAnswer(PROJECT_B, 'Shop B', 'b'), 'console.code.4');
+$other = stored();
+$puts  = callsOf('PUT');
+check('another project replaces the connection whole', $other !== null && $other['project_id'] === PROJECT_B
+    && $other['live_app_id'] === 'bapp' && $other['sandbox_app_id'] === 'bapp_sandbox' && $other['live_token'] === 'ph_live_b_key1'
+    && $other['live_shop_id'] === shopIdOf('b', 'live'));
+check('its shops get new webhook tokens, never those of the project before', $other !== null
+    && !in_array($other['live_webhook_secret'], [$otherShops['live_webhook_secret'], $otherShops['sandbox_webhook_secret']], true)
+    && !in_array($other['sandbox_webhook_secret'], [$otherShops['live_webhook_secret'], $otherShops['sandbox_webhook_secret']], true)
+    && json_decode((string) $puts[0]['body'], true)['authorizationHeaderParameter'] === $other['live_webhook_secret']);
+
+// The site's own fields (its address, and which apps' events are registered) are the shop's, whatever the project.
+$siteFields = array_flip(['site_url', 'live_events_subscribed', 'sandbox_events_subscribed']);
+$leftovers  = array_filter(array_merge(array_values(array_diff_key($first, $siteFields)), array_values(array_diff_key($again, $siteFields)),
+    array_values(array_diff_key($otherShops, $siteFields))), static function (string $value): bool {
+        return $value !== '' && strpos((string) World::$row->custom_data, $value) !== false;
+    });
+check('nothing of the project before is left beside it', $leftovers === [] && count(array_diff_key($first, $siteFields)) === 12);
 check('and the message says which project it replaced', messageKeys()
-    === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop B) PLG_PCP_PAYMENTHOOD_CONNECT_REPLACED(Shop A renamed)');
+    === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop B) PLG_PCP_PAYMENTHOOD_CONNECT_REPLACED(Shop A)');
 
 // ---------------------------------------------------------------------------------------------------------------------
 section('Disconnecting');
@@ -636,17 +828,32 @@ disconnect([]);
 check('without the form token nothing is removed', stored() === $first && messageKeys() === 'error:JINVALID_TOKEN');
 
 disconnect();
+$puts = callsOf('PUT');
 check('with it the whole connection is removed, and a connect on its way ends', World::$row->custom_data === ''
     && pending() === null && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS' && World::$redirect === settingsUrl());
-check('the settings are not written and nobody is called', World::$row->params === '{"sandbox":"1","order_status_success":"2"}'
-    && World::$httpCalls === []);
+check('each app\'s shop is first told to post its events no more, with its own key, while the connection is still stored', count($puts) === 2
+    && count(World::$httpCalls) === 2
+    && $puts[0]['url'] === 'https://console-api.paymenthood.com/api/apps/aapp/shops/' . shopIdOf('a', 'live') . '/event-subscription'
+    && $puts[0]['headers']['Authorization'] === 'Bearer ph_live_a_key1' && json_decode((string) $puts[0]['body'], true) === ['url' => null]
+    && $puts[1]['url'] === 'https://console-api.paymenthood.com/api/apps/aapp_sandbox/shops/' . shopIdOf('a', 'sandbox') . '/event-subscription'
+    && $puts[1]['headers']['Authorization'] === 'Bearer ph_sandbox_a_key1' && json_decode((string) $puts[1]['body'], true) === ['url' => null]
+    && strpos((string) $puts[0]['storedAtCall'], 'ph_live_a_key1') !== false && strpos((string) $puts[1]['storedAtCall'], 'ph_live_a_key1') !== false);
+check('the settings are not written', World::$row->params === '{"sandbox":"1","order_status_success":"2"}');
 World::request('GET');
 check('the plugin then has no app and no key to take a payment with', invokePrivate('needsSetup') === true
     && invokePrivate('getActiveCredentials') === ['app_id' => '', 'token' => '']);
 
-connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'), 'console.code.4');
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'), 'console.code.5');
 check('connecting after a disconnect makes new webhook tokens', stored() !== null
     && stored()['live_webhook_secret'] !== $first['live_webhook_secret']);
+
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+paymenthoodAnswers(200, '', 500);
+World::$httpCalls = [];
+disconnect();
+check('shops that cannot be told: disconnected all the same, as it is best effort', World::$row->custom_data === ''
+    && count(callsOf('PUT')) === 2 && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS');
 
 World::reset();
 connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
@@ -677,7 +884,7 @@ foreach ([
         World::$user      = $user;
         paymenthoodAnswers(200, projectAnswer(PROJECT_B, 'A visitor\'s project', 'b'));
 
-        $output = run('onAjaxPaymenthood', 'GET', PUBLIC_QUERY + $extra + [
+        $output = run('onAjaxPaymentHood', 'GET', PUBLIC_QUERY + $extra + [
             World::FORM_TOKEN   => '1',
             'paymenthood_state' => $pendingBefore['state'],
             'projectId'         => PROJECT_B,
@@ -691,30 +898,33 @@ foreach ([
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-section('Payments and webhooks use the stored connection');
+section('Payments and events use the stored connection');
 
 World::reset();
 connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 $connection = stored();
 World::request('GET');
-check('sandbox mode takes the sandbox app and its key', invokePrivate('getActiveCredentials') === ['app_id' => 'aapp_sandbox', 'token' => 'a.sandbox.key1']
+check('sandbox mode takes the sandbox app and its key', invokePrivate('getActiveCredentials') === ['app_id' => 'aapp_sandbox', 'token' => 'ph_sandbox_a_key1']
     && invokePrivate('needsSetup') === false);
 World::$row->params = '{"sandbox":"0"}';
 World::request('GET');
-check('live mode takes the live app and its key', invokePrivate('getActiveCredentials') === ['app_id' => 'aapp', 'token' => 'a.live.key1']);
+check('live mode takes the live app and its key', invokePrivate('getActiveCredentials') === ['app_id' => 'aapp', 'token' => 'ph_live_a_key1']);
 
 $webhook = ['eventData' => ['pluginname' => 'paymenthood'], 'paymentId' => 1];
-$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $connection['live_webhook_secret'];
-World::$logs = [];
-run('onPCPonPaymentWebhook', 'POST', [], [], $webhook);
-check('a webhook with the live app\'s token passes the token check in live mode, to the check of its signature next',
-    strpos(implode("\n", World::$logs), 'invalid token') === false
-    && strpos(implode("\n", World::$logs), 'invalid signature (missing)') !== false);
 
-$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $connection['sandbox_webhook_secret'];
+foreach (['live', 'sandbox'] as $mode) {
+    $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $connection[$mode . '_webhook_secret'];
+    World::$logs = [];
+    run('onPCPonPaymentWebhook', 'POST', [], [], $webhook);
+    check("an event with the $mode app's token passes the token check in live mode, as the app is the event's, to the check of its signature next",
+        strpos(implode("\n", World::$logs), 'invalid token') === false
+        && strpos(implode("\n", World::$logs), 'invalid signature (missing)') !== false);
+}
+
+$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . str_repeat('9', 64);
 World::$logs = [];
 run('onPCPonPaymentWebhook', 'POST', [], [], $webhook);
-check('one with the sandbox app\'s token does not', strpos(implode("\n", World::$logs), 'invalid token') !== false);
+check('one with a token of neither app does not', strpos(implode("\n", World::$logs), 'invalid token') !== false);
 
 // What a Save of the settings does to the row: params becomes the form's own fields, and nothing else of it stays.
 World::$row->params = '{"sandbox":"0","order_status_success":"2","order_status_pending":"1","order_status_failed":"3","order_status_cancelled":"3"}';
@@ -726,12 +936,17 @@ check('after a Save of the settings the keys and the webhook tokens are all ther
     && strpos(implode("\n", World::$logs), 'invalid token') === false);
 unset($_SERVER['HTTP_AUTHORIZATION']);
 
-$childOutput = (string) shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__FILE__) . ' child-checkoutmethods');
-$methods     = json_decode($childOutput, true);
-check('the checkout\'s public action still answers, with the stored sandbox app and key', is_array($methods)
-    && ($methods[0]['checkoutMethod'] ?? '') === 'CreditCard'
-    && ($methods[0]['askedAt'] ?? '') === 'https://console-api.paymenthood.com/api/apps/sandboxapp/payment-profiles/payment-checkout-methods'
-    && ($methods[0]['askedWith'] ?? '') === 'Bearer sandbox.key');
+[$methods, $calls] = checkoutMethodsInChild('child-checkoutmethods');
+check('the checkout\'s public action answers the console\'s list of the stored sandbox app, kept to the providers v2 lists for the cart\'s currency',
+    $methods === [['checkoutMethod' => 'CreditCard', 'paymentCheckoutMethodItems' => [
+        ['paymentProfile' => ['paymentProvider' => ['provider' => 'Stripe', 'iconUri1' => 'data:image/png;base64,AAAA', 'iconUri2' => '']]],
+    ]]]);
+check('v2\'s list asked with the sandbox app\'s key and the cart\'s currency, the console\'s without a key', count($calls) === 2
+    && $calls[0]['url'] === 'https://merchant-api.paymenthood.com/v2/apps/app_sandbox/payment-profiles?currency=EUR' && $calls[0]['sandboxKey'] === true
+    && $calls[1]['url'] === 'https://console-api.paymenthood.com/api/apps/app_sandbox/payment-profiles/payment-checkout-methods' && $calls[1]['withKey'] === false);
+
+[$methods, $calls] = checkoutMethodsInChild('child-checkoutmethods-unread');
+check('where v2\'s list cannot be read, it offers nothing, and asks no more', $methods === [] && count($calls) === 1);
 
 // ---------------------------------------------------------------------------------------------------------------------
 section('The settings page shows the connection and holds nothing secret');
@@ -744,6 +959,7 @@ World::$httpCalls = [];
 World::$dbWrites  = [];
 $page = (new SetupbuttonField())->getInput();
 $outputs[] = $page;
+$gets = callsOf('GET');
 
 check('it says which project the shop is connected to, the name escaped', strpos($page, 'PLG_PCP_PAYMENTHOOD_CONNECTED_TO_PROJECT') !== false
     && strpos($page, 'Shop &lt;b&gt;A&lt;/b&gt;') !== false && strpos($page, 'Shop <b>A</b>') === false);
@@ -752,19 +968,156 @@ check('with the project id and both app ids as text', strpos($page, '<dd>' . PRO
 check('with a button for another project and one to disconnect, which post with the form token', substr_count($page, 'action=connect"') === 1
     && substr_count($page, 'action=disconnect"') === 1 && substr_count($page, 'data-ph-token="' . World::FORM_TOKEN . '"') === 2
     && strpos($page, 'PLG_PCP_PAYMENTHOOD_CONNECT_ANOTHER') !== false && strpos($page, 'PLG_PCP_PAYMENTHOOD_DISCONNECT_CONFIRM') !== false);
-check('with the links to both apps at the console', strpos($page, 'href="https://console.paymenthood.com/aapp"') !== false
-    && strpos($page, 'href="https://console.paymenthood.com/aapp_sandbox"') !== false);
+check('with the links to both apps\' gateways at the console', strpos($page, 'href="https://console.paymenthood.com/apps/aapp/gateways"') !== false
+    && strpos($page, 'href="https://console.paymenthood.com/apps/aapp_sandbox/gateways"') !== false);
+check('both apps have a gateway, as the console\'s list of their checkout methods tells, whatever v2\'s onboarding says',
+    substr_count($page, 'ph-gateway-card--ready') === 2 && strpos($page, 'PLG_PCP_PAYMENTHOOD_GATEWAYS_MANAGE') !== false
+    && strpos($page, 'ph-project-expired') === false && strpos($page, 'ph-events-missing') === false);
 check('it has no field at all, hidden or not', stripos($page, '<input') === false && stripos($page, 'type="hidden"') === false
     && stripos($page, '<form') === false && stripos($page, 'type="submit"') === false);
 check('showing it starts no connect, stores nothing and only reads the apps\' status', pending() === null && World::$dbWrites === []
-    && callsOf('POST') === [] && callsOf('PATCH') === [] && count(callsOf('GET')) === 2);
+    && callsOf('POST') === [] && callsOf('PUT') === [] && count($gets) === 4);
+check('each app is read from the merchant API v2 with its own key, and its gateways from the console\'s anonymous list', count($gets) === 4
+    && $gets[0]['url'] === 'https://merchant-api.paymenthood.com/v2/apps/aapp_sandbox' && $gets[0]['headers']['Authorization'] === 'Bearer ph_sandbox_a_key1'
+    && $gets[1]['url'] === 'https://console-api.paymenthood.com/api/apps/aapp_sandbox/payment-profiles/payment-checkout-methods'
+    && !isset($gets[1]['headers']['Authorization'])
+    && $gets[2]['url'] === 'https://merchant-api.paymenthood.com/v2/apps/aapp' && $gets[2]['headers']['Authorization'] === 'Bearer ph_live_a_key1'
+    && $gets[3]['url'] === 'https://console-api.paymenthood.com/api/apps/aapp/payment-profiles/payment-checkout-methods'
+    && !isset($gets[3]['headers']['Authorization']));
+
+// Other apps than those above: the field keeps an app's status for the rest of the request.
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop C', 'c'));
+paymenthoodAnswers(200, '', 200, false, false);
+World::request('GET');
+$page = (new SetupbuttonField())->getInput();
+$outputs[] = $page;
+check('apps of a project that is not active say so on their cards, whatever their gateways, and are never ready',
+    substr_count($page, 'ph-gateway-card--incomplete') === 2 && substr_count($page, 'PLG_PCP_PAYMENTHOOD_GATEWAYS_INACTIVE') === 2
+    && strpos($page, 'ph-gateway-card--ready') === false);
+check('a live app that is not active shows the project\'s renewal, at its billing page at the console', strpos($page, 'ph-project-expired') !== false
+    && strpos($page, 'href="https://console.paymenthood.com/apps/capp/billing"') !== false);
+
+// Active apps with no gateway (an empty list of checkout methods): their setup is asked for, at their gateways page.
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop H', 'h'));
+paymenthoodAnswers(200, '', 200, false, true);
+World::request('GET');
+$page = (new SetupbuttonField())->getInput();
+$outputs[] = $page;
+check('apps without a gateway ask for their setup, at their gateways page', substr_count($page, 'ph-gateway-card--incomplete') === 2
+    && strpos($page, 'PLG_PCP_PAYMENTHOOD_GATEWAYS_SETUP') !== false && strpos($page, 'PLG_PCP_PAYMENTHOOD_GATEWAYS_INACTIVE') === false
+    && strpos($page, 'href="https://console.paymenthood.com/apps/happ/gateways"') !== false);
+
+// A list of methods that is no list (an error object) is "could not be read", never "no gateway" nor "ready".
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop I', 'i'));
+World::$http = static function (string $method, string $url) {
+    if (str_ends_with($url, '/payment-checkout-methods')) {
+        return [200, '{"error":"unexpected"}'];
+    }
+
+    return [200, json_encode(['appId' => 'x', 'isSandbox' => false, 'isActive' => true, 'isSetupCompleted' => false])];
+};
+World::request('GET');
+$page = (new SetupbuttonField())->getInput();
+$outputs[] = $page;
+check('a list of checkout methods that is no list: the cards say the apps could not be read', substr_count($page, 'PLG_PCP_PAYMENTHOOD_GATEWAYS_UNREACHABLE') === 2
+    && strpos($page, 'ph-gateway-card--ready') === false && strpos($page, 'PLG_PCP_PAYMENTHOOD_GATEWAYS_SETUP_INCOMPLETE') === false);
+
+// nor a list with a method that is no checkout method ([null]), with the shop's currency unknown
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop J', 'j'));
+World::$http = static function (string $method, string $url) {
+    if (str_ends_with($url, '/payment-checkout-methods')) {
+        return [200, '[null]'];
+    }
+
+    return [200, json_encode(['appId' => 'x', 'isSandbox' => false, 'isActive' => true, 'isSetupCompleted' => false])];
+};
+World::request('GET');
+$page = (new SetupbuttonField())->getInput();
+$outputs[] = $page;
+check('a list of checkout methods with one that is no method: the cards say the apps could not be read, never ready',
+    substr_count($page, 'PLG_PCP_PAYMENTHOOD_GATEWAYS_UNREACHABLE') === 2
+    && strpos($page, 'ph-gateway-card--ready') === false && strpos($page, 'PLG_PCP_PAYMENTHOOD_GATEWAYS_SETUP_INCOMPLETE') === false);
+
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop D', 'd'));
+paymenthoodAnswers(200, '', 200, true, true, [400, json_encode(['status' => 400, 'code' => 'appInactive', 'detail' => 'App is not active.'])]);
+World::request('GET');
+$page = (new SetupbuttonField())->getInput();
+check('an app refused as inactive (appInactive) shows the project\'s renewal too', strpos($page, 'ph-project-expired') !== false
+    && strpos($page, 'href="https://console.paymenthood.com/apps/dapp/billing"') !== false);
+
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop G', 'g'));
+World::$http = static function (string $method, string $url) {
+    return str_ends_with($url, '/payment-checkout-methods')
+        ? new RuntimeException('Operation timed out after 3001 milliseconds: console-api.paymenthood.com')
+        : [400, json_encode(['status' => 400, 'code' => 'appInactive', 'detail' => 'App is not active.'])];
+};
+World::request('GET');
+$page = (new SetupbuttonField())->getInput();
+check('and so does one whose checkout methods cannot be read meanwhile', strpos($page, 'ph-project-expired') !== false
+    && strpos($page, 'href="https://console.paymenthood.com/apps/gapp/billing"') !== false);
+
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop E', 'e'));
+paymenthoodAnswers(200, '', 200, true, true, [401, json_encode(['status' => 401, 'code' => 'unauthenticated'])]);
+World::request('GET');
+$page = (new SetupbuttonField())->getInput();
+check('an app whose status is refused otherwise is never shown as active: the card says it could not be read', strpos($page, 'ph-project-expired') === false
+    && strpos($page, 'ph-gateway-card--ready') === false && substr_count($page, 'PLG_PCP_PAYMENTHOOD_GATEWAYS_UNREACHABLE') === 2);
+
+World::reset();
+paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop F', 'f'));
+$answers     = World::$http;
+World::$http = static function (string $method, string $url, $body, array $headers) use ($answers) {
+    return $method === 'PUT' && strpos($url, '/apps/fapp_sandbox/') !== false
+        ? [400, '{"typeName":"System.ArgumentException","message":"An events address is https."}']
+        : $answers($method, $url, $body, $headers);
+};
+start();
+comeBack(['paymenthood_state' => pending()['state'], 'projectId' => PROJECT_A, 'authorizationCode' => secret('console.code.F')]);
+World::request('GET');
+$page = (new SetupbuttonField())->getInput();
+$outputs[] = $page;
+check('an app whose events the connect could not register says so on its card, and how to mend it; the other app is ready',
+    strpos($page, 'ph-gateway-card--sandbox ph-gateway-card--incomplete') !== false && strpos($page, 'ph-gateway-card--live ph-gateway-card--ready') !== false
+    && substr_count($page, 'ph-events-missing') === 1 && substr_count($page, 'PLG_PCP_PAYMENTHOOD_EVENTS_NOT_REGISTERED_HELP') === 1
+    && substr_count($page, 'PLG_PCP_PAYMENTHOOD_EVENTS_NOT_REGISTERED<') === 1);
+
+// Version 1.0.0 kept its connection in the settings: it means "Reconnect" too, and a connect or a disconnect takes it out.
+$params100 = ['sandbox' => '0', 'order_status_success' => '5', 'project_id' => PROJECT_B, 'live_app_id' => 'oldapp',
+    'live_token' => secret('old.live.v1key'), 'sandbox_app_id' => 'oldapp_sandbox', 'sandbox_token' => secret('old.sandbox.v1key')];
+
+World::reset();
+World::$row->params = json_encode($params100);
+World::request('GET');
+World::$httpCalls = [];
+$page = (new SetupbuttonField())->getInput();
+$outputs[] = $page;
+check('a connection version 1.0.0 kept in the settings asks for a reconnect too, and calls nobody', strpos($page, 'PLG_PCP_PAYMENTHOOD_RECONNECT_NOTICE') !== false
+    && World::$httpCalls === []);
+
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+check('a connect takes 1.0.0\'s tokens out of the settings, in the UPDATE of the connection, and the settings themselves stay', stored() !== null
+    && World::$row->params === '{"sandbox":"0","order_status_success":"5"}' && World::$dbWrites === ['custom_data', 'params', 'custom_data']);
+
+World::reset();
+World::$row->params = json_encode($params100);
+World::request('GET');
+disconnect();
+check('and so does a disconnect', World::$row->params === '{"sandbox":"0","order_status_success":"5"}' && World::$row->custom_data === ''
+    && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS');
 
 World::reset();
 World::request('GET');
 $page = (new SetupbuttonField())->getInput();
 check('a shop that is not connected gets the Connect button alone', substr_count($page, 'action=connect"') === 1
     && strpos($page, 'action=disconnect') === false && strpos($page, 'PLG_PCP_PAYMENTHOOD_CONNECTED_TO_PROJECT') === false
-    && strpos($page, ' disabled') === false && pending() === null);
+    && strpos($page, 'PLG_PCP_PAYMENTHOOD_RECONNECT') === false && strpos($page, ' disabled') === false && pending() === null);
 
 World::reset();
 World::$row->enabled = 0;
@@ -784,137 +1137,79 @@ foreach ($manifest->xpath('//field') as $field) {
 
 check('the settings form has no hidden field and none for a part of the connection', $hidden === 0
     && array_intersect($fieldNames, ['project_id', 'project_name', 'sandbox_app_id', 'sandbox_token', 'live_app_id', 'live_token',
-        'sandbox_webhook_secret', 'live_webhook_secret', 'sandbox_webhook_signing_secret', 'live_webhook_signing_secret']) === []);
+        'sandbox_shop_id', 'live_shop_id', 'sandbox_webhook_secret', 'live_webhook_secret', 'sandbox_webhook_signing_secret',
+        'live_webhook_signing_secret']) === []);
 
 // ---------------------------------------------------------------------------------------------------------------------
-section('An update of the plugin: a connection that an earlier version kept in the settings');
+section('A shop connected by version 1.1.0 or earlier, with v1 tokens, counts as not connected');
 
-$oldConnection = [
-    'project_id'             => PROJECT_B,
-    'sandbox_app_id'         => 'oldapp_sandbox',
-    'sandbox_token'          => secret('old.sandbox.key'),
-    'live_app_id'            => 'oldapp',
-    'live_token'             => secret('old.live.key'),
-    'sandbox_webhook_secret' => secret('oldsandboxwebhooktoken'),
-    'live_webhook_secret'    => secret('oldlivewebhooktoken'),
-];
-$settings     = ['sandbox' => '0', 'order_status_success' => '5'];
-$settingsJson = '{"sandbox":"0","order_status_success":"5"}';
-$carriedOver  = [
-    'project_id'                     => PROJECT_B,
-    'project_name'                   => '',
-    'live_app_id'                    => 'oldapp',
-    'live_token'                     => 'old.live.key',
-    'live_webhook_signing_secret'    => '',
-    'live_webhook_secret'            => 'oldlivewebhooktoken',
-    'sandbox_app_id'                 => 'oldapp_sandbox',
-    'sandbox_token'                  => 'old.sandbox.key',
-    'sandbox_webhook_signing_secret' => '',
-    'sandbox_webhook_secret'         => 'oldsandboxwebhooktoken',
-];
+World::reset();
+World::$row->custom_data = json_encode(['paymenthood_connection' => v1Connection()]);
+World::request('GET');
+check('it has no app and no key to take a payment with', invokePrivate('needsSetup') === true
+    && invokePrivate('getActiveCredentials') === ['app_id' => '', 'token' => '']);
 
-/** A shop as an earlier version left it: its settings, and among them what that version kept of a connection. */
-function updatedShop(array $settings, array $kept): void
-{
-    World::reset();
-    World::$row->params = json_encode($settings + $kept);
+foreach (['live', 'sandbox'] as $mode) {
+    World::$row->custom_data = json_encode(['paymenthood_connection' => [$mode . '_token' => secret('a.' . $mode . '.v1token')] + v2Connection('a')]);
     World::request('GET');
+    check("a connection whole but for its $mode token, not one of v2 (ph_), is none either", invokePrivate('needsSetup') === true
+        && ConnectionStore::load() === [] && ConnectionStore::needsReconnect() === true);
 }
 
-// The first request after the update is a buyer's, on the public site.
-updatedShop($settings, $oldConnection);
-World::$client = 'site';
-World::$user   = World::guest();
-check('the first request after the update finds the shop connected, with its own app and key', invokePrivate('getActiveCredentials')
-    === ['app_id' => 'oldapp', 'token' => 'old.live.key']);
-check('the whole connection is in its new place, its project name empty', stored() == $carriedOver && count(stored()) === 10);
-check('the old values left the settings only after that, and the settings themselves stayed', World::$dbWrites === ['custom_data', 'params']
-    && World::$row->params === $settingsJson);
-
-World::$dbWrites = [];
+World::$row->custom_data = json_encode(['paymenthood_connection' => v1Connection()]);
 World::request('GET');
-check('the next request writes nothing', invokePrivate('needsSetup') === false && World::$dbWrites === []);
 
 $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer oldlivewebhooktoken';
 World::$logs = [];
 run('onPCPonPaymentWebhook', 'POST', [], [], $webhook);
-check('its webhooks pass the token check as before the update, and the log says their signatures are not checked',
-    strpos(implode("\n", World::$logs), 'invalid token') === false
-    && strpos(implode("\n", World::$logs), 'its signature is not checked') !== false
-    && strpos(implode("\n", World::$logs), 'empty body') !== false);
+check('its webhooks are refused, and nothing is asked of PaymentHood with its tokens', http_response_code() === 401
+    && strpos(implode("\n", World::$logs), 'invalid token') !== false && World::$httpCalls === []);
 unset($_SERVER['HTTP_AUTHORIZATION']);
+http_response_code(200);
 
-// The first request after the update is the administrator's, who opens the settings.
-updatedShop($settings + ['merchant_id' => 'a-setting-of-a-still-older-version'], $oldConnection);
+World::request('GET');
+World::$httpCalls = [];
+World::$dbWrites  = [];
 $page = (new SetupbuttonField())->getInput();
 $outputs[] = $page;
-check('the settings page shows it by its project id alone, as its name is not known', strpos($page, 'PLG_PCP_PAYMENTHOOD_CONNECTED_TO_PROJECT <strong>'
-    . PROJECT_B . '</strong>') !== false && strpos($page, '<dd>' . PROJECT_B . '</dd>') !== false && strpos($page, '<dd>oldapp</dd>') !== false);
-check('and the page neither keeps the old values in the settings nor puts them back', stored() == $carriedOver && World::$row->params === $settingsJson);
+check('the settings page asks for a reconnect: its notice, and the one Connect button named Reconnect', strpos($page, 'PLG_PCP_PAYMENTHOOD_RECONNECT_NOTICE') !== false
+    && preg_match('/&#128279;&nbsp;PLG_PCP_PAYMENTHOOD_RECONNECT\s*<\/button>/', $page) === 1 && substr_count($page, 'action=connect"') === 1
+    && strpos($page, 'action=disconnect') === false && strpos($page, 'PLG_PCP_PAYMENTHOOD_CONNECTED_TO_PROJECT') === false);
+check('and calls nobody, and writes nothing', World::$httpCalls === [] && World::$dbWrites === []);
 
-connect(PROJECT_B, projectAnswer(PROJECT_B, 'Shop B', 'old'), 'console.code.5');
-check('connecting it again keeps the webhook tokens its apps already send, and learns its name', stored() !== null
-    && stored()['live_webhook_secret'] === 'oldlivewebhooktoken' && stored()['sandbox_webhook_secret'] === 'oldsandboxwebhooktoken'
-    && stored()['project_name'] === 'Shop B' && stored()['live_token'] === 'old.live.key1');
+[$methods, $calls] = checkoutMethodsInChild('child-checkoutmethods-v1');
+check('the checkout\'s public action offers nothing, and asks nothing of PaymentHood', $methods === [] && $calls === []);
 
-updatedShop($settings, array_diff_key($oldConnection, ['sandbox_webhook_secret' => 1, 'live_webhook_secret' => 1]));
-check('a connection whose webhook tokens a Save had dropped is carried over without them', invokePrivate('needsSetup') === false
-    && stored() == ['live_webhook_secret' => '', 'sandbox_webhook_secret' => ''] + $carriedOver);
-connect(PROJECT_B, projectAnswer(PROJECT_B, 'Shop B', 'old'), 'console.code.6');
-check('connecting it again then gives its apps webhook tokens', stored() !== null
-    && preg_match('/^[0-9a-f]{64}$/D', stored()['live_webhook_secret']) === 1 && preg_match('/^[0-9a-f]{64}$/D', stored()['sandbox_webhook_secret']) === 1);
+connect(PROJECT_B, projectAnswer(PROJECT_B, 'Shop B', 'b'), 'console.code.6');
+check('a reconnect stores a whole v2 connection in its place, with nothing of the old one', stored() !== null
+    && stored()['live_token'] === 'ph_live_b_key1' && strpos((string) World::$row->custom_data, 'v1token') === false
+    && strpos((string) World::$row->custom_data, 'oldlivewebhooktoken') === false && count(callsOf('PUT')) === 2
+    && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop B)');
 
-foreach ([
-    'no project id'        => array_diff_key($oldConnection, ['project_id' => 1]),
-    'a key missing'        => array_diff_key($oldConnection, ['live_token' => 1]),
-    'an empty app id'      => ['sandbox_app_id' => ''] + $oldConnection,
-    'the project id alone' => ['project_id' => PROJECT_B],
-] as $what => $kept) {
-    updatedShop($settings, $kept);
-    check("a part of a connection ($what) is not carried over but removed, and the settings stay", invokePrivate('needsSetup') === true
-        && World::$row->custom_data === '' && World::$dbWrites === ['params'] && World::$row->params === $settingsJson);
-}
-
-updatedShop($settings, ['project_id' => '', 'sandbox_app_id' => '', 'sandbox_token' => '', 'live_app_id' => '', 'live_token' => '']);
-check('a shop that was never connected loses the empty values, without a word in the log', invokePrivate('needsSetup') === true
-    && World::$row->params === $settingsJson && World::$logs === []);
-
-updatedShop($settings, $oldConnection);
-$paramsBefore = World::$row->params;
-World::$dbFailsWrites = true;
-check('while the database refuses the write, the shop works from the old values, which stay where they are', invokePrivate('getActiveCredentials')
-    === ['app_id' => 'oldapp', 'token' => 'old.live.key'] && World::$row->params === $paramsBefore && World::$row->custom_data === '');
-World::$dbFailsWrites = false;
-World::request('GET');
-check('and the connection is carried over once the database takes it', invokePrivate('needsSetup') === false && stored() == $carriedOver
-    && World::$row->params === $settingsJson);
-
+// Version 1.0.0 kept its connection in the settings: neither the plugin nor its update carries it over.
 World::reset();
-connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
-$current = World::$row->custom_data;
-World::$row->params = json_encode($settings + $oldConnection);
-World::$dbWrites    = [];
+World::$row->params = json_encode(['sandbox' => '0', 'project_id' => PROJECT_B, 'live_app_id' => 'oldapp', 'live_token' => secret('old.live.key'),
+    'sandbox_app_id' => 'oldapp_sandbox', 'sandbox_token' => secret('old.sandbox.key')]);
+$paramsBefore = World::$row->params;
 World::request('GET');
-check('old values beside a connection in the new place are removed, and that connection stays', invokePrivate('getActiveCredentials')['app_id'] === 'aapp'
-    && World::$row->custom_data === $current && World::$dbWrites === ['params'] && World::$row->params === $settingsJson);
-
-updatedShop($settings, $oldConnection);
-disconnect();
-World::request('GET');
-check('a disconnect right after the update removes it for good: the old values do not bring it back', invokePrivate('needsSetup') === true
-    && World::$row->custom_data === '' && World::$row->params === $settingsJson);
-
-updatedShop($settings, $oldConnection);
-connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'), 'console.code.7');
-check('a connect to another project right after the update replaces it whole', stored() !== null && stored()['project_id'] === PROJECT_A
-    && strpos(World::$row->custom_data, 'oldapp') === false && strpos(World::$row->custom_data, 'oldlivewebhooktoken') === false
-    && World::$row->params === $settingsJson
-    && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop A) PLG_PCP_PAYMENTHOOD_CONNECT_REPLACED(' . PROJECT_B . ')');
-
-updatedShop($settings, $oldConnection);
 (new PlgPcpPaymenthoodInstallerScript())->update(null);
-check('the update itself carries it over, before any request reaches the plugin', stored() == $carriedOver && World::$row->params === $settingsJson
-    && World::$dbWrites === ['custom_data', 'params']);
+World::request('GET');
+check('a connection version 1.0.0 kept in the settings is no connection, and neither the update nor a request writes anything',
+    invokePrivate('needsSetup') === true && World::$dbWrites === [] && World::$row->custom_data === '' && World::$row->params === $paramsBefore);
+
+// ---------------------------------------------------------------------------------------------------------------------
+section('Every call to PaymentHood has its time limits');
+
+if (defined('CURLOPT_CONNECTTIMEOUT')) {
+    $unbounded = array_filter(World::$allHttpCalls, static function (array $call): bool {
+        return !is_int($call['timeout']) || $call['timeout'] < 1 || $call['timeout'] > 30
+            || !is_int($call['connectTimeout']) || $call['connectTimeout'] < 1 || $call['connectTimeout'] > 10;
+    });
+    check(sprintf('each waits 10 seconds at most to connect and 30 in all (%d calls)', count(World::$allHttpCalls)),
+        $unbounded === [] && count(World::$allHttpCalls) > 50);
+} else {
+    echo "skip  PHP's curl is not loaded here: the connect's own time limit cannot be checked\n";
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 section('Nothing secret is written down');
@@ -948,6 +1243,80 @@ foreach ($written as $where => $texts) {
         $where, count($texts), count($secrets)) . ($found === [] ? '' : ': found ' . implode(', ', array_slice(array_unique($found), 0, 3))),
         $found === [] && count($texts) > 0 && count($secrets) > 20);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The connect names the shop's default currency, in which the console adds the Test provider to the sandbox app; a shop
+// whose currency can't be read sends none, and the connect goes on.
+// Phoca Cart's currencies, as far as the connect reads them; declared here, as the checkout action's child process declares
+// its own
+if (!class_exists('PhocacartCurrency')) {
+    class PhocacartCurrency
+    {
+        public static string $defaultCode = '';
+
+        public static function getDefaultCurrencyCode()
+        {
+            return self::$defaultCode !== '' ? self::$defaultCode : false;
+        }
+    }
+}
+
+foreach (['eur' => 'EUR', 'EURO' => null, '' => null] as $default => $sent) {
+    PhocacartCurrency::$defaultCode = (string) $default;
+    World::reset();
+    start();
+    parse_str((string) parse_url((string) World::$redirect, PHP_URL_QUERY), $consoleQuery);
+    check(sprintf('a shop whose default currency is "%s": %s', $default, $sent === null ? 'no currency' : 'currency=' . $sent),
+        ($consoleQuery['apiVersion'] ?? '') === '2' && ($consoleQuery['currency'] ?? null) === $sent);
+}
+
+// The settings' cards in the shop's currency: an app's setup is complete once a gateway of it takes the currency, as the
+// checkout asks (version 2's list, with the app's own key); where none does, the card names the currency.
+PhocacartCurrency::$defaultCode = 'EUR';
+// prefixes no check above uses: the field keeps an app's status for the rest of the request
+foreach (['eur' => true, 'eurnone' => false] as $prefix => $hasOne) {
+    World::reset();
+    connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop ' . strtoupper($prefix), $prefix));
+    World::$http = static function (string $method, string $url) use ($hasOne) {
+        if (str_contains($url, '/payment-profiles?currency=EUR')) {
+            return [200, $hasOne ? '[{"profileId":"profile-1","providerType":"Test","paymentMethodType":null}]' : '[]'];
+        }
+
+        return [200, json_encode(['appId' => 'x', 'isSandbox' => false, 'isActive' => true, 'isSetupCompleted' => false])];
+    };
+    World::request('GET');
+    World::$httpCalls = [];
+    $page  = (new SetupbuttonField())->getInput();
+    $lists = array_values(array_filter(callsOf('GET'), static fn (array $call): bool => str_contains($call['url'], '/payment-profiles')));
+    check($hasOne ? 'an app with a gateway in the shop\'s currency is ready, as version 2\'s list with its own key tells'
+        : 'an app with none in the shop\'s currency asks for its setup, naming the currency',
+        count($lists) >= 2 && array_reduce($lists, static function (bool $ok, array $call) use ($prefix): bool {
+            // each app's list, in the currency, with its own key (an app whose setup is incomplete is read again, as before)
+            $sandbox = $call['url'] === "https://merchant-api.paymenthood.com/v2/apps/{$prefix}app_sandbox/payment-profiles?currency=EUR";
+            $live    = $call['url'] === "https://merchant-api.paymenthood.com/v2/apps/{$prefix}app/payment-profiles?currency=EUR";
+
+            return $ok && ($sandbox || $live)
+                && $call['headers']['Authorization'] === ($sandbox ? "Bearer ph_sandbox_{$prefix}_key1" : "Bearer ph_live_{$prefix}_key1");
+        }, true)
+        && ($hasOne ? substr_count($page, 'ph-gateway-card--ready') === 2
+            : substr_count($page, 'ph-gateway-card--incomplete') === 2 && substr_count($page, 'PLG_PCP_PAYMENTHOOD_GATEWAYS_NO_GATEWAY_FOR') === 2));
+}
+
+// a gateway that does not read as one makes the list unreadable, never a gateway: the cards say the apps could not be read
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop Bad', 'eurbad'));
+World::$http = static function (string $method, string $url) {
+    if (str_contains($url, '/payment-profiles?currency=EUR')) {
+        return [200, '[null]'];
+    }
+
+    return [200, json_encode(['appId' => 'x', 'isSandbox' => false, 'isActive' => true, 'isSetupCompleted' => false])];
+};
+World::request('GET');
+$page = (new SetupbuttonField())->getInput();
+check('a list of gateways with one that is no gateway: the cards say the apps could not be read, never ready',
+    substr_count($page, 'PLG_PCP_PAYMENTHOOD_GATEWAYS_UNREACHABLE') === 2 && strpos($page, 'ph-gateway-card--ready') === false);
+PhocacartCurrency::$defaultCode = '';
 
 echo "\n" . ($failures === 0 ? 'All checks passed.' : "$failures check(s) FAILED.") . "\n";
 ob_end_flush();

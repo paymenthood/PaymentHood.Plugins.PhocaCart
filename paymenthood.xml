@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <extension type="plugin" group="pcp" method="upgrade" scriptfile="script.php">
     <name>plg_pcp_paymenthood</name>
-    <author>Paymenthood</author>
+    <author>PaymentHood</author>
+    <copyright>(C) 2024-2026 OmegaHood LLC</copyright>
+    <authorEmail>support@paymenthood.com</authorEmail>
+    <authorUrl>https://www.paymenthood.com</authorUrl>
     <creationDate>2026-12-02</creationDate>
-    <version>1.1.1</version>
+    <version>1.2.0</version>
     <description>PLG_PCP_PAYMENTHOOD_XML_DESCRIPTION</description>
     <namespace path="src">Joomla\Plugin\PhocacartPayment\Paymenthood</namespace>
 
@@ -27,9 +30,9 @@
             <fieldset name="basic" label="PLG_PCP_PAYMENTHOOD_FIELDSET_BASIC"
                 addfieldprefix="Joomla\Plugin\PhocacartPayment\Paymenthood\Field">
 
-                <!-- The connection to a Paymenthood project (ids, API keys, webhook secrets) is not a
-                     setting and has no field here: it is kept outside params (ConnectionStore), so it
-                     is never in this form's HTML and a Save cannot drop it. -->
+                <!-- The connection to a Paymenthood project (ids, shop ids, API keys, webhook secrets) is
+                     not a setting and has no field here: it is kept outside params (ConnectionStore), so
+                     it is never in this form's HTML and a Save cannot drop it. -->
 
                 <field
                     name="sandbox"
@@ -61,41 +64,41 @@
 
                 <field
                     name="order_status_success"
-                    type="number"
+                    type="PhocaCartOrderStatus"
+                    addfieldpath="/administrator/components/com_phocacart/models/fields"
                     label="PLG_PCP_PAYMENTHOOD_STATUS_SUCCESS_LABEL"
                     description="PLG_PCP_PAYMENTHOOD_STATUS_SUCCESS_DESC"
                     default="2"
-                    min="1"
                     class="w-auto"
                 />
 
                 <field
                     name="order_status_pending"
-                    type="number"
+                    type="PhocaCartOrderStatus"
+                    addfieldpath="/administrator/components/com_phocacart/models/fields"
                     label="PLG_PCP_PAYMENTHOOD_STATUS_PENDING_LABEL"
                     description="PLG_PCP_PAYMENTHOOD_STATUS_PENDING_DESC"
                     default="1"
-                    min="1"
                     class="w-auto"
                 />
 
                 <field
                     name="order_status_failed"
-                    type="number"
+                    type="PhocaCartOrderStatus"
+                    addfieldpath="/administrator/components/com_phocacart/models/fields"
                     label="PLG_PCP_PAYMENTHOOD_STATUS_FAILED_LABEL"
                     description="PLG_PCP_PAYMENTHOOD_STATUS_FAILED_DESC"
                     default="3"
-                    min="1"
                     class="w-auto"
                 />
 
                 <field
                     name="order_status_cancelled"
-                    type="number"
+                    type="PhocaCartOrderStatus"
+                    addfieldpath="/administrator/components/com_phocacart/models/fields"
                     label="PLG_PCP_PAYMENTHOOD_STATUS_CANCELLED_LABEL"
                     description="PLG_PCP_PAYMENTHOOD_STATUS_CANCELLED_DESC"
                     default="3"
-                    min="1"
                     class="w-auto"
                 />
 

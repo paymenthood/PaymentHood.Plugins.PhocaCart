@@ -14,6 +14,7 @@ defined('_JEXEC') or die;
 
 $refreshUrl      = htmlspecialchars((string) ($displayData['refreshUrl'] ?? ''), ENT_QUOTES, 'UTF-8');
 $isConnected     = !empty($displayData['isConnected']);
+$needsReconnect  = !empty($displayData['needsReconnect']);
 $isEnabled       = !empty($displayData['isEnabled']);
 $isLocalhost     = !empty($displayData['isLocalhost']);
 $connectUrl      = (string) ($displayData['connectUrl'] ?? '');
@@ -37,9 +38,18 @@ $projectIdText         = (string) ($text['projectId'] ?? 'Project ID');
 $liveAppIdText         = (string) ($text['liveAppId'] ?? 'Live app ID');
 $sandboxAppIdText      = (string) ($text['sandboxAppId'] ?? 'Sandbox app ID');
 $notConnectedText      = (string) ($text['notConnected'] ?? 'Not connected');
+$setupCompleteText     = (string) ($text['setupComplete'] ?? 'Setup complete');
+$setupIncompleteText   = (string) ($text['setupIncomplete'] ?? 'Setup incomplete');
+$noGatewayForText      = (string) ($text['noGatewayFor'] ?? 'No gateway takes %s');
+$inactiveText          = (string) ($text['inactive'] ?? 'Inactive: its project is unpaid or closed');
+$unreachableText       = (string) ($text['unreachable'] ?? 'Cannot read the app at PaymentHood');
 $setupRequiredText     = (string) ($text['setupRequired'] ?? 'Setup required');
+$reconnectText         = (string) ($text['reconnect'] ?? 'Reconnect to PaymentHood');
+$reconnectNoticeText   = (string) ($text['reconnectNotice'] ?? '');
 $sandboxText           = (string) ($text['sandbox'] ?? 'Sandbox');
 $liveText              = (string) ($text['live'] ?? 'Live');
+$eventsMissingText     = (string) ($text['eventsMissing'] ?? 'Its events are not registered: connect again');
+$eventsMissingHelpText = (string) ($text['eventsMissingHelp'] ?? '');
 
 $logoLightEscaped = htmlspecialchars($logoLight, ENT_QUOTES, 'UTF-8');
 $logoDarkEscaped  = htmlspecialchars($logoDark, ENT_QUOTES, 'UTF-8');
@@ -77,12 +87,12 @@ $connectedToHtml = strpos($connectedToText, '%s') !== false
     <div>
         <strong style="color:#92400e">Webhook delivery unavailable</strong>
         <p class="mb-1" style="font-size:13px;color:#78350f;margin-top:4px">
-            Your Joomla site is running on <strong>localhost</strong>. Paymenthood webhook notifications cannot reach a local/private network address. Payment status updates will not be received.
+            Your Joomla site is running on <strong>localhost</strong>. PaymentHood webhook notifications cannot reach a local/private network address, so its events address cannot be registered and the checkout does not offer PaymentHood.
         </p>
         <p class="mb-0" style="font-size:13px;color:#78350f">
             To receive webhooks, deploy your site to a public URL or use a tunnel such as Cloudflare Tunnel or ngrok.
         </p>
-        <a href="https://github.com/paymenthood/paymenthood-docs/blob/main/CLOUDFLARE-TUNNEL-INSTRUCTIONS.md" target="_blank" rel="noopener noreferrer" style="font-size:13px;font-weight:600;color:#b45309;text-decoration:underline;margin-top:6px;display:inline-block">
+        <a href="https://www.paymenthood.com/docs/test-your-checkout/#local-store" target="_blank" rel="noopener noreferrer" style="font-size:13px;font-weight:600;color:#b45309;text-decoration:underline;margin-top:6px;display:inline-block">
             Learn how to set up a Cloudflare Tunnel &rarr;
         </a>
     </div>
@@ -96,7 +106,7 @@ $connectedToHtml = strpos($connectedToText, '%s') !== false
                 <img
                     src="<?= $logoLightEscaped; ?>"
                     class="ph-logo ph-logo--on-light ph-lazy-image"
-                    alt="Paymenthood"
+                    alt="PaymentHood"
                     loading="eager"
                     decoding="async"
                 >
@@ -108,11 +118,14 @@ $connectedToHtml = strpos($connectedToText, '%s') !== false
                     decoding="async"
                 >
             </div>
-        <span class="ph-card-disconnected-title"><?= htmlspecialchars($setupRequiredText, ENT_QUOTES, 'UTF-8'); ?></span>
+        <span class="ph-card-disconnected-title"><?= htmlspecialchars($needsReconnect ? $reconnectText : $setupRequiredText, ENT_QUOTES, 'UTF-8'); ?></span>
     </div>
     <div class="card-body ph-card-disconnected-body">
+        <?php if ($needsReconnect) : ?>
+        <p class="ph-reconnect-notice"><?= htmlspecialchars($reconnectNoticeText, ENT_QUOTES, 'UTF-8'); ?></p>
+        <?php endif; ?>
         <button type="button" class="btn btn-primary ph-connect-action"<?= $connectAttributes; ?>>
-            &#128279;&nbsp;<?= htmlspecialchars($connectText, ENT_QUOTES, 'UTF-8'); ?>
+            &#128279;&nbsp;<?= htmlspecialchars($needsReconnect ? $reconnectText : $connectText, ENT_QUOTES, 'UTF-8'); ?>
         </button>
     </div>
 </div>
@@ -143,7 +156,7 @@ $renewUrl         = htmlspecialchars((string) ($displayData['renewUrl'] ?? ''), 
             <img
                 src="<?= $logoLightEscaped; ?>"
                 class="ph-logo ph-logo--on-light ph-lazy-image"
-                alt="Paymenthood"
+                alt="PaymentHood"
                 loading="eager"
                 decoding="async"
             >
@@ -178,21 +191,37 @@ $renewUrl         = htmlspecialchars((string) ($displayData['renewUrl'] ?? ''), 
     $appConnected      = !empty($app['isConnected']);
     $appSetupCompleted = !empty($app['isSetupCompleted']);
     $appUnreachable    = !empty($app['isUnreachable']);
+    $appInactive       = !empty($app['isInactive']);
+    // the shop's currency, where no gateway of the app takes it: the card names it
+    $appCurrency       = preg_match('/^[A-Z]{3}$/D', (string) ($app['currency'] ?? '')) === 1 ? (string) $app['currency'] : '';
+    $appEventsMissing  = $appConnected && empty($app['eventsRegistered']);
     $url        = htmlspecialchars((string) ($app['url'] ?? ''), ENT_QUOTES, 'UTF-8');
 
-    if ($appUnreachable) {
+    // An app whose events were not registered at the connect takes no payment until a reconnect: that comes first.
+    if ($appEventsMissing) {
         $statusText  = '';
-        $statusLabel = htmlspecialchars('Cannot reach Paymenthood API', ENT_QUOTES, 'UTF-8');
+        $statusLabel = htmlspecialchars($eventsMissingText, ENT_QUOTES, 'UTF-8');
         $statusState = 'incomplete';
         $btnClass    = '';
+    } elseif ($appUnreachable) {
+        $statusText  = '';
+        $statusLabel = htmlspecialchars($unreachableText, ENT_QUOTES, 'UTF-8');
+        $statusState = 'incomplete';
+        $btnClass    = '';
+    } elseif ($appConnected && $appInactive) {
+        // its project unpaid or closed: it takes no payment, whatever its gateways
+        $statusText  = $manageText;
+        $statusLabel = htmlspecialchars($inactiveText, ENT_QUOTES, 'UTF-8');
+        $statusState = 'incomplete';
+        $btnClass    = 'btn-warning';
     } elseif ($appConnected && $appSetupCompleted) {
         $statusText  = $manageText;
-        $statusLabel = htmlspecialchars($modeLabel . ' account has been completed', ENT_QUOTES, 'UTF-8');
+        $statusLabel = htmlspecialchars($setupCompleteText, ENT_QUOTES, 'UTF-8');
         $statusState = 'ready';
         $btnClass    = 'btn-primary';
     } elseif ($appConnected) {
         $statusText  = $setupText;
-        $statusLabel = htmlspecialchars($notConnectedText, ENT_QUOTES, 'UTF-8');
+        $statusLabel = htmlspecialchars($appCurrency !== '' ? sprintf($noGatewayForText, $appCurrency) : $setupIncompleteText, ENT_QUOTES, 'UTF-8');
         $statusState = 'incomplete';
         $btnClass    = 'btn-warning';
     } else {
@@ -220,10 +249,14 @@ $renewUrl         = htmlspecialchars((string) ($displayData['renewUrl'] ?? ''), 
                 <span class="ph-gateway-card__dot"></span>
                 <span class="ph-gateway-card__status-text"><?= $statusLabel; ?></span>
             </div>
-            <?php if ($appUnreachable) : ?>
+            <?php if ($appEventsMissing) : ?>
+            <p class="ph-gateway-card__action ph-events-missing mb-0" style="font-size:12px;color:#b45309;margin-top:2px">
+                <?= htmlspecialchars($eventsMissingHelpText, ENT_QUOTES, 'UTF-8'); ?>
+            </p>
+            <?php elseif ($appUnreachable) : ?>
             <p class="ph-gateway-card__action mb-0" style="font-size:12px;color:#b45309;margin-top:2px">
                 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.56 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
-                Network error — check server connectivity
+                PaymentHood could not be reached, or refused the shop's key: see the log
             </p>
             <?php elseif ($appConnected && $url !== '') : ?>
             <a class="btn <?= $btnClass; ?> ph-gateway-card__action" href="<?= $url; ?>" target="_blank" rel="noopener noreferrer">

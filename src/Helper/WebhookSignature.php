@@ -1,6 +1,6 @@
 <?php
 /**
- * The check of a webhook's signature, as the Standard Webhooks specification has it and as Paymenthood signs every
+ * The check of a webhook's signature, as the Standard Webhooks specification has it and as PaymentHood signs every
  * webhook: the headers webhook-id, webhook-timestamp and webhook-signature, the last the HMAC-SHA256 of
  * "{id}.{timestamp}.{raw body}" keyed with the app's webhook signing secret, in base64 after "v1,".
  *

@@ -1,6 +1,6 @@
 <?php
 /**
- * Custom form field — renders the Paymenthood setup card in the plugin's
+ * Custom form field — renders the PaymentHood setup card in the plugin's
  * admin settings panel: the project the shop is connected to, its two apps,
  * and the buttons that connect and disconnect it.
  *
@@ -14,7 +14,6 @@ namespace Joomla\Plugin\PhocacartPayment\Paymenthood\Field;
 
 use Joomla\CMS\Factory;
 use Joomla\CMS\Form\FormField;
-use Joomla\CMS\Http\HttpFactory;
 use Joomla\CMS\Layout\FileLayout;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Log\Log;
@@ -22,16 +21,15 @@ use Joomla\CMS\Session\Session;
 use Joomla\CMS\Uri\Uri;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Extension\Paymenthood;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\AdminTheme;
+use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ApiClient;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\AssetVersion;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ConnectionStore;
 
 use function dirname;
 use function is_array;
 use function array_key_exists;
-use function json_decode;
-use function json_encode;
+use function rawurlencode;
 use function rtrim;
-use function urlencode;
 
 class SetupbuttonField extends FormField
 {
@@ -63,19 +61,15 @@ class SetupbuttonField extends FormField
 
         // This field shows the connection and nothing more. Starting, completing and removing one
         // are the plugin's actions (Paymenthood::onAjaxPaymenthoodPhocacart), each asked for by a
-        // button below: showing the settings starts no connect and makes no state.
-        // (Loading it carries over a connection that an earlier version left in params. That comes
-        // before the row is read below, so that the tidying of params works on what is there now.)
-        $connection  = ConnectionStore::load();
-        $isConnected = $connection !== [];
+        // button below: showing the settings starts no connect and makes no state. A connection of
+        // an earlier version is none (its v1 tokens are not called with): the card asks for a new one.
+        $connection     = ConnectionStore::load();
+        $isConnected    = $connection !== [];
+        $needsReconnect = !$isConnected && ConnectionStore::needsReconnect();
 
         // The plugin's own row, found by its name and not by an id from the request.
         $row         = ConnectionStore::getPluginRow();
         $extensionId = $row ? (int) $row->extension_id : 0;
-
-        if ($row) {
-            $this->sanitizeStoredParams($extensionId, json_decode((string) ($row->params ?? ''), true) ?: []);
-        }
 
         // com_ajax reaches a plugin only while it is enabled, so the buttons work only then.
         $isEnabled = $row && (int) $row->enabled === 1;
@@ -117,12 +111,13 @@ class SetupbuttonField extends FormField
         $isProjectExpired = $liveConnected
             && empty($liveStatus['unreachable'])
             && empty($liveStatus['isActive']);
-        $renewUrl = $liveConnected ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($liveAppId) : '';
+        $renewUrl = $liveConnected ? $this->consoleUrl($liveAppId, 'billing') : '';
 
         return $this->renderLayout(
             [
                 'refreshUrl'       => $refreshUrl,
                 'isConnected'      => $isConnected,
+                'needsReconnect'   => $needsReconnect,
                 'isEnabled'        => $isEnabled,
                 'isLocalhost'      => $isLocalhost,
                 'isProjectExpired' => $isProjectExpired,
@@ -141,19 +136,27 @@ class SetupbuttonField extends FormField
                 'logoLight'        => $logoLight,
                 'logoDark'         => $logoDark,
                 'apps'             => [
+                    // An app whose shop's events address the connect could not register takes no payment until a
+                    // reconnect: its card says so.
                     [
                         'mode'             => 'sandbox',
                         'isConnected'      => $sandboxConnected,
                         'isSetupCompleted' => $sandboxConnected && !empty($sandboxStatus['isSetupCompleted']),
                         'isUnreachable'    => $sandboxConnected && !empty($sandboxStatus['unreachable']),
-                        'url'              => $sandboxAppId !== '' ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($sandboxAppId): '',
+                        'isInactive'       => $sandboxConnected && empty($sandboxStatus['unreachable']) && ($sandboxStatus['isActive'] ?? true) === false,
+                        'currency'         => (string) ($sandboxStatus['currency'] ?? ''),
+                        'eventsRegistered' => ($connection['sandbox_events_subscribed'] ?? '') === '1',
+                        'url'              => $sandboxAppId !== '' ? $this->consoleUrl($sandboxAppId, 'gateways') : '',
                     ],
                     [
                         'mode'             => 'live',
                         'isConnected'      => $liveConnected,
                         'isSetupCompleted' => $liveConnected && !empty($liveStatus['isSetupCompleted']),
                         'isUnreachable'    => $liveConnected && !empty($liveStatus['unreachable']),
-                        'url'              => $liveAppId !== '' ? rtrim(Paymenthood::PANEL_URL, '/') . '/' . urlencode($liveAppId): '',
+                        'isInactive'       => $liveConnected && empty($liveStatus['unreachable']) && ($liveStatus['isActive'] ?? true) === false,
+                        'currency'         => (string) ($liveStatus['currency'] ?? ''),
+                        'eventsRegistered' => ($connection['live_events_subscribed'] ?? '') === '1',
+                        'url'              => $liveAppId !== '' ? $this->consoleUrl($liveAppId, 'gateways') : '',
                     ],
                 ],
                 'text'            => [
@@ -169,7 +172,16 @@ class SetupbuttonField extends FormField
                     'liveAppId'         => Text::_('PLG_PCP_PAYMENTHOOD_LIVE_APP_ID'),
                     'sandboxAppId'      => Text::_('PLG_PCP_PAYMENTHOOD_SANDBOX_APP_ID'),
                     'notConnected'      => Text::_('PLG_PCP_PAYMENTHOOD_GATEWAYS_NOT_CONNECTED'),
+                    'setupComplete'     => Text::_('PLG_PCP_PAYMENTHOOD_GATEWAYS_SETUP_COMPLETED'),
+                    'setupIncomplete'   => Text::_('PLG_PCP_PAYMENTHOOD_GATEWAYS_SETUP_INCOMPLETE'),
+                    'noGatewayFor'      => Text::_('PLG_PCP_PAYMENTHOOD_GATEWAYS_NO_GATEWAY_FOR'),
+                    'inactive'          => Text::_('PLG_PCP_PAYMENTHOOD_GATEWAYS_INACTIVE'),
+                    'unreachable'       => Text::_('PLG_PCP_PAYMENTHOOD_GATEWAYS_UNREACHABLE'),
                     'setupRequired'     => Text::_('PLG_PCP_PAYMENTHOOD_SETUP_REQUIRED_TITLE'),
+                    'reconnect'         => Text::_('PLG_PCP_PAYMENTHOOD_RECONNECT'),
+                    'reconnectNotice'   => Text::_('PLG_PCP_PAYMENTHOOD_RECONNECT_NOTICE'),
+                    'eventsMissing'     => Text::_('PLG_PCP_PAYMENTHOOD_EVENTS_NOT_REGISTERED'),
+                    'eventsMissingHelp' => Text::_('PLG_PCP_PAYMENTHOOD_EVENTS_NOT_REGISTERED_HELP'),
                     'sandbox'           => Text::_('PLG_PCP_PAYMENTHOOD_MODE_SANDBOX'),
                     'live'              => Text::_('PLG_PCP_PAYMENTHOOD_MODE_LIVE'),
                 ],
@@ -177,23 +189,12 @@ class SetupbuttonField extends FormField
         );
     }
 
-    private function isAppSetupCompleted(string $appId, string $token): bool
+    /** A page of the app at the console: its gateways, or its billing, where its project is renewed. */
+    private function consoleUrl(string $appId, string $page): string
     {
-        return $this->getAppStatus($appId, $token)['isSetupCompleted'];
+        return rtrim(Paymenthood::PANEL_URL, '/') . '/apps/' . rawurlencode($appId) . '/' . $page;
     }
 
-    /**
-     * Returns the app's active status from GET /api/apps/{appId}.
-     */
-    private function isAppActive(string $appId, string $token): bool
-    {
-        return $this->getAppStatus($appId, $token)['isActive'];
-    }
-
-    /**
-     * Fetches and caches the app status from GET /api/apps/{appId}.
-     * Returns ['isSetupCompleted' => bool, 'isActive' => bool].
-     */
     private function clearAppStatusCache(): void
     {
         try {
@@ -204,123 +205,144 @@ class SetupbuttonField extends FormField
         }
     }
 
+    /**
+     * The app's status (doFetchAppStatus), read once per request. A complete one is kept five minutes, under the app, the
+     * shop's currency and the key it was read with (hashed): a key revoked meanwhile is read anew with the next one. One
+     * incomplete, inactive or unread is never kept, so the next page reads it again, once.
+     */
     private function getAppStatus(string $appId, string $token): array
     {
         static $cache = [];
 
-        if (array_key_exists($appId, $cache)) {
-            return $cache[$appId];
+        // the shop's currency, in which a gateway completes the app's setup (doFetchAppStatus)
+        $currency = Paymenthood::shopCurrency();
+        $key      = 'appstatus_' . hash('sha256', $appId . '|' . $currency . '|' . $token);
+
+        if (array_key_exists($key, $cache)) {
+            return $cache[$key];
         }
 
-        $default = ['isSetupCompleted' => false, 'isActive' => true];
+        $jCache = null;
 
-        // Only cache the "complete" state (5 min TTL = fast repeated loads once set up).
-        // If the cached value says incomplete, we re-fetch immediately so the user
-        // sees status changes without waiting for the cache to expire.
         try {
-            $jCache = Factory::getCache('plg_pcp_paymenthood_appstatus', 'callback');
+            $jCache = Factory::getCache('plg_pcp_paymenthood_appstatus', 'output');
             $jCache->setCaching(true);
             $jCache->setLifeTime(5);   // minutes
 
-            $cacheKey = 'appstatus_' . md5($appId);
+            $kept = $jCache->get($key);
+            $kept = is_string($kept) ? json_decode($kept, true) : null;
 
-            $result = $jCache->get(
-                function (string $aId, string $tk) {
-                    return $this->doFetchAppStatus($aId, $tk);
-                },
-                [$appId, $token],
-                $cacheKey,
-                false
-            );
-
-            if (!is_array($result)) {
-                $result = $default;
+            if (is_array($kept) && ($kept['isSetupCompleted'] ?? false) === true && ($kept['isActive'] ?? false) === true
+                && empty($kept['unreachable'])) {
+                return $cache[$key] = $kept;
             }
-
-            // API was unreachable — don't retry (save time), clear any stale cache entry,
-            // and return immediately so the layout can show an error notice.
-            if (!empty($result['unreachable'])) {
-                $this->clearAppStatusCache();
-                return $cache[$appId] = $result;
-            }
-
-            // Cached "complete" — trust it.
-            if (!empty($result['isSetupCompleted'])) {
-                return $cache[$appId] = $result;
-            }
-
-            // Cached "incomplete" (or just fetched as incomplete):
-            // ignore the cached value, re-fetch directly so we return current data.
-            $fresh = $this->doFetchAppStatus($appId, $token);
-            if (is_array($fresh)) {
-                $result = $fresh;
-            }
-
-            // If the re-fetch also failed, bail without caching.
-            if (!empty($result['unreachable'])) {
-                $this->clearAppStatusCache();
-                return $cache[$appId] = $result;
-            }
-
-            if (!empty($result['isSetupCompleted'])) {
-                // Just transitioned to complete — store in cache for future fast loads.
-                $jCache->store($result, $cacheKey, false);
-            } else {
-                // Still incomplete — wipe cached entry so next load re-fetches too.
-                $this->clearAppStatusCache();
-            }
-
-            return $cache[$appId] = $result;
-        } catch (\Exception $e) {
-            // Cache unavailable — fall through to direct HTTP call
+        } catch (\Throwable $e) {
+            // a cache that fails in any way: the status is read as without one
+            $jCache = null;
         }
 
-        return $cache[$appId] = $this->doFetchAppStatus($appId, $token);
+        $status = $this->doFetchAppStatus($appId, $token, $currency);
+
+        if ($jCache !== null && $status['isSetupCompleted'] && $status['isActive'] && !$status['unreachable']) {
+            try {
+                $jCache->store((string) json_encode($status), $key);
+            } catch (\Throwable $e) {
+                // a cache that can't be written costs a read on the next page, nothing more
+            }
+        }
+
+        return $cache[$key] = $status;
     }
 
-    private function doFetchAppStatus(string $appId, string $token): array
+    /**
+     * The app's status: whether it takes payments now (GET /v2/apps/{appId} with the shop's key, its isActive), and whether
+     * a gateway is set up in it. The shop's currency known, that is a gateway that takes it, as the checkout asks (the
+     * merchant API's list, with the app's key), and the card names the currency where none does; else a checkout method in
+     * the console's anonymous list of the app's. (v2's own isSetupCompleted is the console's onboarding, a first payment
+     * taken too: not what this card asks.) A list that is no list of gateways is "could not be read", never "none". Short
+     * waits, as the settings page waits for them.
+     *
+     * @return array{isSetupCompleted: bool, isActive: bool, unreachable: bool, currency?: string}
+     */
+    private function doFetchAppStatus(string $appId, string $token, string $currency = ''): array
     {
-        $default     = ['isSetupCompleted' => false, 'isActive' => true, 'unreachable' => false];
         $unreachable = ['isSetupCompleted' => false, 'isActive' => true, 'unreachable' => true];
-
-        $apiUrl = rtrim(Paymenthood::PAYMENT_APP_API_URL, '/') . '/api/apps/' . urlencode($appId);
+        $appUrl      = rtrim(Paymenthood::PAYMENT_API_URL, '/') . '/v2/apps/' . rawurlencode($appId);
+        $methodsUrl  = rtrim(Paymenthood::PAYMENT_APP_API_URL, '/') . '/api/apps/' . rawurlencode($appId) . '/payment-profiles/payment-checkout-methods';
 
         try {
-            $http = HttpFactory::getHttp();
-            $response = $http->get(
-                $apiUrl,
-                [
-                    'Accept'        => 'application/json',
-                    'Authorization' => 'Bearer ' . $token,
-                ],
-                3
-            );
+            [$code, $app] = ApiClient::send('GET', $appUrl, $token, null, 3);
         } catch (\RuntimeException $e) {
-            $this->log('SetupbuttonField: app API unreachable — ' . $e->getMessage(), Log::WARNING);
+            $this->log('SetupbuttonField: app API unreachable — ' . ApiClient::redact($e->getMessage(), [$token]), Log::WARNING);
             return $unreachable;
         }
 
-        if ($response->code !== 200) {
-            return $default;
+        $isInactive = ApiClient::isAppInactive($code, $app) || ($code === 200 && is_array($app) && ($app['isActive'] ?? null) === false);
+
+        // An inactive app takes no payment, whatever its gateways: its card says so, and they are not asked (the merchant
+        // API refuses an inactive app).
+        if ($isInactive) {
+            $this->log(sprintf('doFetchAppStatus: appId=%s isActive=false', $appId));
+
+            return ['isSetupCompleted' => false, 'isActive' => false, 'unreachable' => false];
         }
 
-        $data = json_decode((string) $response->body, true);
+        // An app whose status could not be read is never shown as active: the card says it could not be read.
+        if ($code !== 200 || !is_array($app) || ($app['isActive'] ?? null) !== true) {
+            $this->log('SetupbuttonField: app status not read. appId=' . $appId . ' ' . ApiClient::describe($code, $app, [$token]), Log::WARNING);
 
-        if (!is_array($data)) {
-            return $default;
+            return $unreachable;
         }
 
-        $this->log(sprintf('doFetchAppStatus: appId=%s isConnectFirstGateway=%s isActive=%s',
-            $appId,
-            isset($data['isConnectFirstGateway']) ? ($data['isConnectFirstGateway'] ? 'true' : 'false') : '(not set)',
-            isset($data['isActive']) ? ($data['isActive'] ? 'true' : 'false') : '(not set)'
-        ));
+        if ($currency !== '') {
+            try {
+                [$listCode, $list] = ApiClient::send('GET', $appUrl . '/payment-profiles?currency=' . rawurlencode($currency), $token, null, 3);
+            } catch (\RuntimeException $e) {
+                $this->log('SetupbuttonField: the app\'s gateways unreachable — ' . ApiClient::redact($e->getMessage(), [$token]), Log::WARNING);
+                return $unreachable;
+            }
 
-        return [
-            'isSetupCompleted' => !empty($data['isConnectFirstGateway']),
-            'isActive'         => !isset($data['isActive']) || !empty($data['isActive']),
-            'unreachable'      => false,
-        ];
+            // a gateway that does not read as one makes the list unreadable, never shorter
+            $gateways = $listCode === 200 && self::isList($list)
+                ? array_filter($list, static fn ($gateway): bool => is_array($gateway) && is_string($gateway['providerType'] ?? null)
+                    && trim($gateway['providerType']) !== '')
+                : null;
+
+            if ($gateways === null || count($gateways) !== count($list)) {
+                $this->log('SetupbuttonField: the app\'s gateways not read. appId=' . $appId . ' ' . ApiClient::describe($listCode, $list, [$token]), Log::WARNING);
+                return $unreachable;
+            }
+
+            $this->log(sprintf('doFetchAppStatus: appId=%s currency=%s gateways=%d', $appId, $currency, count($gateways)));
+
+            return ['isSetupCompleted' => $gateways !== [], 'isActive' => true, 'unreachable' => false, 'currency' => $currency];
+        }
+
+        try {
+            [$methodsCode, $methods] = ApiClient::send('GET', $methodsUrl, '', null, 3);
+        } catch (\RuntimeException $e) {
+            $this->log('SetupbuttonField: the app\'s checkout methods unreachable — ' . ApiClient::redact($e->getMessage(), [$token]), Log::WARNING);
+            return $unreachable;
+        }
+
+        // a checkout method that does not read as one makes the list unreadable, never a gateway
+        $isMethod = static fn ($method): bool => is_array($method) && is_string($method['checkoutMethod'] ?? null)
+            && trim($method['checkoutMethod']) !== '';
+
+        if ($methodsCode !== 200 || !self::isList($methods) || count(array_filter($methods, $isMethod)) !== count($methods)) {
+            $this->log('SetupbuttonField: the app\'s checkout methods not read. appId=' . $appId . ' ' . ApiClient::describe($methodsCode, $methods, []), Log::WARNING);
+            return $unreachable;
+        }
+
+        $this->log(sprintf('doFetchAppStatus: appId=%s hasGateway=%s', $appId, $methods !== [] ? 'true' : 'false'));
+
+        return ['isSetupCompleted' => $methods !== [], 'isActive' => true, 'unreachable' => false];
+    }
+
+    /** Whether a decoded answer is a JSON list (array_is_list, which PHP 8.0 lacks). */
+    private static function isList($value): bool
+    {
+        return is_array($value) && ($value === [] || array_keys($value) === range(0, count($value) - 1));
     }
 
     private function loadAssets(): void
@@ -387,44 +409,5 @@ class SetupbuttonField extends FormField
         }
 
         Log::add($message, $priority, 'plg_pcp_paymenthood');
-    }
-
-    private function sanitizeStoredParams(int $extensionId, array $params): array
-    {
-        $legacyKeys = [
-            'merchant_id',
-            'secret_key',
-            'gateway_url',
-            'sandbox_gateway_url',
-            'payment_info',
-        ];
-
-        $changed = false;
-
-        foreach ($legacyKeys as $key) {
-            if (!array_key_exists($key, $params)) {
-                continue;
-            }
-
-            unset($params[$key]);
-            $changed = true;
-        }
-
-        if (!$changed || $extensionId <= 0) {
-            return $params;
-        }
-
-        $db = Factory::getDbo();
-        $db->setQuery(
-            $db->getQuery(true)
-                ->update($db->quoteName('#__extensions'))
-                ->set($db->quoteName('params') . ' = ' . $db->quote(json_encode($params)))
-                ->where($db->quoteName('extension_id') . ' = ' . $extensionId)
-        );
-        $db->execute();
-
-        $this->log('Removed legacy params from plugin configuration. extension_id=' . $extensionId);
-
-        return $params;
     }
 }

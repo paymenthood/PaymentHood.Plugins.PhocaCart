@@ -1,6 +1,6 @@
 <?php
 /**
- * Paymenthood Payment Plugin for Phoca Cart (Joomla 4/5)
+ * PaymentHood Payment Plugin for Phoca Cart (Joomla 4/5)
  * Bootstrap file — loads the namespaced extension class.
  */
 

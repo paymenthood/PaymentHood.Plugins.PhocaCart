@@ -1,6 +1,6 @@
 <?php
 /**
- * Service provider — registers the Paymenthood plugin with Joomla's
+ * Service provider — registers the PaymentHood plugin with Joomla's
  * DI container so that SubscriberInterface event listeners are properly
  * wired to the event dispatcher (required for com_ajax callbacks, etc.).
  */

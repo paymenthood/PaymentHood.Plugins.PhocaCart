@@ -2,7 +2,7 @@
 /**
  * Centralised provider icon resolver.
  *
- * Both ProvidersField (admin gateway list) and Paymenthood (checkout card)
+ * Both ProvidersField (admin gateway list) and PaymentHood (checkout card)
  * call ProviderIconHelper::inline() so that the SVG/raster inlining logic
  * lives in exactly one place and is kept consistent.
  */
@@ -73,13 +73,16 @@ final class ProviderIconHelper
                 10
             );
         } catch (\RuntimeException $e) {
-            self::log('ProviderIconHelper: icon unreachable — ' . $iconUri . ' — ' . $e->getMessage(), Log::WARNING, $logCategory);
+            // The address is logged without its query and fragment, which may carry a signature: a transport's message too.
+            $message = str_replace($iconUri, self::withoutQuery($iconUri), $e->getMessage());
+            self::log('ProviderIconHelper: icon unreachable — ' . self::withoutQuery($iconUri) . ' — '
+                . ApiClient::redact($message, [(string) parse_url($iconUri, PHP_URL_QUERY), (string) parse_url($iconUri, PHP_URL_FRAGMENT)]), Log::WARNING, $logCategory);
             // Let the browser try directly if the URL is https.
             return self::$cache[$iconUri] = str_starts_with($iconUri, 'https://') ? $iconUri : '';
         }
 
         if ($response->code !== 200) {
-            self::log('ProviderIconHelper: HTTP ' . $response->code . ' for ' . $iconUri, Log::WARNING, $logCategory);
+            self::log('ProviderIconHelper: HTTP ' . $response->code . ' for ' . self::withoutQuery($iconUri), Log::WARNING, $logCategory);
             return self::$cache[$iconUri] = str_starts_with($iconUri, 'https://') ? $iconUri : '';
         }
 
@@ -104,8 +107,15 @@ final class ProviderIconHelper
         }
 
         // Could not determine type — fall back to original HTTPS URL only.
-        self::log('ProviderIconHelper: unrecognised content for ' . $iconUri . ' (Content-Type: ' . $contentType . ')', Log::WARNING, $logCategory);
+        self::log('ProviderIconHelper: unrecognised content for ' . self::withoutQuery($iconUri) . ' (Content-Type: '
+            . ApiClient::redact($contentType, []) . ')', Log::WARNING, $logCategory);
         return self::$cache[$iconUri] = str_starts_with($iconUri, 'https://') ? $iconUri : '';
+    }
+
+    /** An icon's address as the log writes it: without its query and fragment, which may carry a signature or a token. */
+    private static function withoutQuery(string $uri): string
+    {
+        return (string) preg_replace('/[?#].*$/s', '', $uri);
     }
 
     /**

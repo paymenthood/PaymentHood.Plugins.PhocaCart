@@ -39,9 +39,25 @@ namespace PaymenthoodChecks {
         /** The columns of the row that were written, in order. */
         public static array $dbWrites = [];
         public static bool $dbFailsWrites = false;
+        public static bool $dbFailsReads = false;
 
-        /** Every query the plugin set, of any table: "select #__phocacart_orders", for one. */
+        /**
+         * Every query the plugin set, of any table: "select #__phocacart_orders", for one; a query written out as "sql ...";
+         * and "transaction start", "transaction commit" and "transaction rollback".
+         */
         public static array $queries = [];
+
+        /** Every UPDATE of another table than the plugin's row: its table and its SETs, as written. */
+        public static array $tableWrites = [];
+
+        /**
+         * The tables of another extension (fake-phocacart.php's), which answer a query of theirs and take part in a
+         * transaction: read(FakeQuery|string): ?object, write(FakeQuery): void, begin(), commit(), rollback().
+         */
+        public static ?object $tables = null;
+
+        /** The options of the site's components (ComponentHelper::getParams), by component: ['com_phocacart' => [...]]. */
+        public static array $componentParams = [];
 
         /** The site's configuration (configuration.php), as the application gives it: its secret, for one. */
         public static array $config = [];
@@ -51,9 +67,12 @@ namespace PaymenthoodChecks {
         public static bool $closed = false;
         public static array $logs = [];
 
-        /** Every log line and every message of all the checks so far: reset() keeps them. */
+        /** Every log line, every message and every call of all the checks so far: reset() keeps them. */
         public static array $allLogs = [];
+        /** The priority of each of $allLogs' lines, at its index. */
+        public static array $allLevels = [];
         public static array $allMessages = [];
+        public static array $allHttpCalls = [];
 
         /** Every call the plugin made, with what the session held at that moment. */
         public static array $httpCalls = [];
@@ -79,7 +98,11 @@ namespace PaymenthoodChecks {
             ];
             self::$dbWrites      = [];
             self::$dbFailsWrites = false;
+            self::$dbFailsReads  = false;
             self::$queries       = [];
+            self::$tableWrites   = [];
+            self::$tables        = null;
+            self::$componentParams = [];
             self::$config        = [];
             self::$logs          = [];
             self::$httpCalls     = [];
@@ -326,6 +349,22 @@ namespace PaymenthoodChecks {
         }
     }
 
+    /** A component's options, as ComponentHelper::getParams() gives them. */
+    final class FakeRegistry
+    {
+        private array $values;
+
+        public function __construct(array $values)
+        {
+            $this->values = $values;
+        }
+
+        public function get($name, $default = null)
+        {
+            return array_key_exists($name, $this->values) ? $this->values[$name] : $default;
+        }
+    }
+
     final class FakeQuery
     {
         public string $type = '';
@@ -372,10 +411,14 @@ namespace PaymenthoodChecks {
         }
     }
 
-    /** One table with one row: #__extensions with the plugin's own. A query for any other row finds nothing. */
+    /**
+     * One table with one row, #__extensions with the plugin's own, and the tables World::$tables keeps (Phoca Cart's,
+     * where fake-phocacart.php is loaded). A query for any other row finds nothing.
+     */
     final class FakeDatabase
     {
-        private ?FakeQuery $query = null;
+        /** @var FakeQuery|string|null */
+        private $query = null;
 
         public function getQuery($new = false): FakeQuery
         {
@@ -409,14 +452,42 @@ namespace PaymenthoodChecks {
 
             if ($query instanceof FakeQuery) {
                 World::$queries[] = $query->type . ' ' . trim($query->table, '`');
+            } elseif (is_string($query)) {
+                World::$queries[] = 'sql ' . $query;
             }
 
             return $this;
         }
 
+        public function transactionStart($asSavepoint = false): void
+        {
+            World::$queries[] = 'transaction start';
+            World::$tables?->begin();
+        }
+
+        public function transactionCommit($toSavepoint = false): void
+        {
+            World::$queries[] = 'transaction commit';
+            World::$tables?->commit();
+        }
+
+        public function transactionRollback($toSavepoint = false): void
+        {
+            World::$queries[] = 'transaction rollback';
+            World::$tables?->rollback();
+        }
+
         public function loadObject()
         {
             $query = $this->query;
+
+            if (World::$dbFailsReads) {
+                throw new \RuntimeException('The database refuses reads in this check.');
+            }
+
+            if (is_string($query) || ($query instanceof FakeQuery && $query->type === 'select' && !$this->isForThePluginRow($query))) {
+                return World::$tables?->read($query);
+            }
 
             if ($query === null || $query->type !== 'select' || !$this->isForThePluginRow($query)) {
                 return null;
@@ -443,7 +514,7 @@ namespace PaymenthoodChecks {
         {
             $query = $this->query;
 
-            if ($query === null || $query->type !== 'update') {
+            if (!$query instanceof FakeQuery || $query->type !== 'update') {
                 return true;
             }
 
@@ -452,6 +523,9 @@ namespace PaymenthoodChecks {
             }
 
             if (!$this->isForThePluginRow($query)) {
+                World::$tableWrites[] = ['table' => trim($query->table, '`'), 'sets' => $query->sets];
+                World::$tables?->write($query);
+
                 return true;
             }
 
@@ -485,22 +559,30 @@ namespace PaymenthoodChecks {
 
     final class FakeHttp
     {
+        /** The options HttpFactory::getHttp() was given: curl's own (transport.curl) among them. */
+        private array $options;
+
+        public function __construct(array $options = [])
+        {
+            $this->options = $options;
+        }
+
         public function get($url, $headers = [], $timeout = null)
         {
-            return $this->call('GET', $url, null, $headers);
+            return $this->call('GET', $url, null, $headers, $timeout);
         }
 
         public function post($url, $data, $headers = [], $timeout = null)
         {
-            return $this->call('POST', $url, $data, $headers);
+            return $this->call('POST', $url, $data, $headers, $timeout);
         }
 
-        public function patch($url, $data, $headers = [], $timeout = null)
+        public function put($url, $data, $headers = [], $timeout = null)
         {
-            return $this->call('PATCH', $url, $data, $headers);
+            return $this->call('PUT', $url, $data, $headers, $timeout);
         }
 
-        private function call(string $method, string $url, $body, array $headers)
+        private function call(string $method, string $url, $body, array $headers, $timeout)
         {
             World::$httpCalls[] = [
                 'method'         => $method,
@@ -508,7 +590,17 @@ namespace PaymenthoodChecks {
                 'body'           => $body,
                 'headers'        => $headers,
                 'pendingConnect' => World::$session->get(World::PENDING_KEY),
+                'storedAtCall'   => World::$row->custom_data ?? null,
+                // Joomla's transports wait $timeout for the connect and the whole call alike, unless curl is given its own.
+                'timeout'        => $timeout,
+                'connectTimeout' => defined('CURLOPT_CONNECTTIMEOUT')
+                    ? ($this->options['transport.curl'][CURLOPT_CONNECTTIMEOUT] ?? $timeout)
+                    : $timeout,
             ];
+            World::$allHttpCalls[] = end(World::$httpCalls);
+
+            // Among the queries too, so a check can tell a call from inside a transaction.
+            World::$queries[] = 'http ' . $method . ' ' . $url;
 
             $answer = World::$http !== null
                 ? (World::$http)($method, $url, $body, $headers)
@@ -557,6 +649,19 @@ namespace Joomla\CMS {
         public static function getCache($group = '', $handler = 'callback', $storage = null)
         {
             return new \PaymenthoodChecks\FakeCache();
+        }
+    }
+}
+
+namespace Joomla\CMS\Component {
+
+    use PaymenthoodChecks\World;
+
+    class ComponentHelper
+    {
+        public static function getParams($option, $strict = false)
+        {
+            return new \PaymenthoodChecks\FakeRegistry(World::$componentParams[$option] ?? []);
         }
     }
 }
@@ -692,8 +797,9 @@ namespace Joomla\CMS\Log {
 
         public static function add($entry, $priority = self::INFO, $category = '', $date = null, array $context = []): void
         {
-            World::$logs[]    = (string) $entry;
-            World::$allLogs[] = (string) $entry;
+            World::$logs[]      = (string) $entry;
+            World::$allLogs[]   = (string) $entry;
+            World::$allLevels[] = (int) $priority;
         }
     }
 }
@@ -702,9 +808,9 @@ namespace Joomla\CMS\Http {
 
     class HttpFactory
     {
-        public static function getHttp(...$arguments)
+        public static function getHttp($options = [], $adapters = null)
         {
-            return new \PaymenthoodChecks\FakeHttp();
+            return new \PaymenthoodChecks\FakeHttp(is_array($options) ? $options : []);
         }
     }
 }

@@ -9,18 +9,17 @@ namespace Joomla\Plugin\PhocacartPayment\Paymenthood\Field;
 
 use Joomla\CMS\Factory;
 use Joomla\CMS\Form\FormField;
-use Joomla\CMS\Http\HttpFactory;
 use Joomla\CMS\Layout\FileLayout;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Log\Log;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Extension\Paymenthood;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\AdminTheme;
+use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ApiClient;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\AssetVersion;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ProviderIconHelper;
 
 use function dirname;
 use function is_array;
-use function json_decode;
 use function trim;
 
 class ProvidersField extends FormField
@@ -86,56 +85,101 @@ class ProvidersField extends FormField
 
     private function fetchAllProviders(): array
     {
-        // Cache the result (including inlined icon data URIs) for 24 hours so
-        // icon HTTP requests only happen on the first load after a cache miss.
+        // The list, its icons inlined as data URIs, is kept 24 hours, so the icons are fetched again only once it expires.
+        // Only a list that shows a logo is kept: one fetched while PaymentHood sent no icons, or while it could not be
+        // reached, showed an empty wall for a day. It is kept as JSON, which any cache handler keeps as it is given, and a
+        // cache that fails in any way leaves the page as it would be without one.
+        $cache = null;
+
         try {
-            $cache = Factory::getCache('plg_pcp_paymenthood', 'callback');
+            $cache = Factory::getCache('plg_pcp_paymenthood', 'output');
             $cache->setCaching(true);
             $cache->setLifeTime(24 * 60);
 
-            $result = $cache->get(function () {
-                return $this->doFetchAllProviders();
-            }, [], 'providers_v1', false);
-
-            if (is_array($result) && $result !== []) {
-                return $result;
+            $cached = $cache->get('providers_v3');
+            $cached = is_string($cached) ? json_decode($cached, true) : null;
+            if (is_array($cached) && self::hasIcon($cached)) {
+                return $cached;
             }
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            $cache = null;
         }
 
-        // Never let a transient timeout pin the admin UI blank for the cache lifetime.
-        return $this->doFetchAllProviders();
+        $result = $this->doFetchAllProviders();
+
+        if ($cache !== null && self::hasIcon($result)) {
+            try {
+                $cache->store((string) json_encode($result, JSON_UNESCAPED_SLASHES), 'providers_v3');
+            } catch (\Throwable $e) {
+                // A cache that can't be written costs a fetch on the next page, nothing more.
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Whether a list has a provider with a logo the wall can show, an https address or base64 image data (the icons are
+     * inlined): the wall shows a provider by its logo alone.
+     */
+    private static function hasIcon(array $providers): bool
+    {
+        foreach ($providers as $provider) {
+            foreach (['iconUri1', 'iconUri2'] as $key) {
+                $icon = is_array($provider) && is_string($provider[$key] ?? null) ? trim($provider[$key]) : '';
+
+                if (self::isLogo($icon)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * A logo the wall can show: an https address with a host, or base64 image data that decodes strictly to something an
+     * image can be (a few bytes at least; the wall's img shows nothing of less).
+     */
+    private static function isLogo(string $icon): bool
+    {
+        if (str_starts_with($icon, 'https://')) {
+            return preg_match('#\s#', $icon) !== 1 && (string) parse_url($icon, PHP_URL_HOST) !== '';
+        }
+
+        if (preg_match('#^data:image/[a-z0-9.+-]+;base64,(.+)$#Ds', $icon, $match) !== 1) {
+            return false;
+        }
+
+        $bytes = base64_decode($match[1], true);
+
+        return is_string($bytes) && strlen($bytes) >= 16;
     }
 
     private function doFetchAllProviders(): array
     {
+        // The console's anonymous list of the providers PaymentHood offers: display only.
         $apiUrl = rtrim(Paymenthood::PAYMENT_APP_API_URL, '/') . '/api/apps/providers';
 
         try {
-            $http = HttpFactory::getHttp();
-            $response = $http->get(
-                $apiUrl,
-                ['Accept' => 'application/json'],
-                15
-            );
+            [$code, $data] = ApiClient::send('GET', $apiUrl, '', null, 15);
         } catch (\RuntimeException $e) {
-            $this->log('ProvidersField: providers API unreachable — ' . $e->getMessage(), Log::WARNING);
+            $this->log('ProvidersField: providers API unreachable — ' . ApiClient::redact($e->getMessage(), []), Log::WARNING);
             return [];
         }
 
-        if ($response->code !== 200) {
-            $this->log('ProvidersField: unexpected HTTP ' . $response->code . ' from ' . $apiUrl, Log::WARNING);
+        if ($code !== 200) {
+            $this->log('ProvidersField: unexpected HTTP ' . $code . ' from ' . $apiUrl, Log::WARNING);
             return [];
         }
-
-        $data = json_decode((string) $response->body, true);
 
         if (!is_array($data)) {
             $this->log('ProvidersField: invalid JSON from providers API', Log::WARNING);
             return [];
         }
 
-        $providers = [];
+        $providers  = [];
+        $shownLogos = [];
 
         foreach ($data as $provider) {
             if (!is_array($provider)) {
@@ -144,9 +188,16 @@ class ProvidersField extends FormField
 
             $key = (string) ($provider['provider'] ?? '');
 
-            if ($key !== '') {
-                $providers[$key] = $provider;
+            // One logo per brand: a type whose logo another type showed is left out (Tap's two types share one).
+            $logo = (string) ($provider['iconUri1'] ?? '') !== '' ? (string) $provider['iconUri1'] : (string) ($provider['iconUri2'] ?? '');
+            if ($key === '' || ($logo !== '' && isset($shownLogos[$logo]))) {
+                continue;
             }
+
+            if ($logo !== '') {
+                $shownLogos[$logo] = true;
+            }
+            $providers[$key] = $provider;
         }
 
         return $this->inlineProviderIcons(array_values($providers));

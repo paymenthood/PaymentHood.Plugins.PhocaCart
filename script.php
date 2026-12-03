@@ -1,6 +1,6 @@
 <?php
 /**
- * Paymenthood plugin install/update script.
+ * PaymentHood plugin install/update script.
  *
  * Automatically creates (or corrects) the PhocaCart payment method row
  * so merchants don't have to configure type=1 manually.
@@ -18,39 +18,13 @@ class PlgPcpPaymenthoodInstallerScript extends InstallerScript
         $this->ensurePaymentMethod();
     }
 
+    /**
+     * A connection made by an earlier version is not carried over: its tokens are of the merchant API v1, which this
+     * version does not call, so the settings page asks the administrator to connect again.
+     */
     public function update($parent): void
     {
         $this->ensurePaymentMethod();
-        $this->carryOverConnection();
-    }
-
-    /**
-     * Earlier versions kept the shop's connection to its Paymenthood project in the plugin's params,
-     * where the settings form was. Loading the connection moves a whole one to where it is kept now
-     * (ConnectionStore), so a connected shop goes on taking payments through the update.
-     *
-     * Should this not run, or fail, the plugin does the same on its first request: it must never
-     * stop the update.
-     */
-    private function carryOverConnection(): void
-    {
-        try {
-            $store = 'Joomla\\Plugin\\PhocacartPayment\\Paymenthood\\Helper\\ConnectionStore';
-
-            if (!class_exists($store)) {
-                $file = JPATH_PLUGINS . '/pcp/paymenthood/src/Helper/ConnectionStore.php';
-
-                if (!is_file($file)) {
-                    return;
-                }
-
-                require_once $file;
-            }
-
-            $store::load();
-        } catch (\Throwable $e) {
-            // The plugin carries the connection over itself, with its first request.
-        }
     }
 
     private function ensurePaymentMethod(): void
@@ -92,7 +66,7 @@ class PlgPcpPaymenthoodInstallerScript extends InstallerScript
 
         // Insert the payment method row with correct defaults
         $row = (object) [
-            'title'       => 'Paymenthood',
+            'title'       => 'PaymentHood',
             'alias'       => 'paymenthood',
             'method'      => 'paymenthood',
             'type'        => 1,
