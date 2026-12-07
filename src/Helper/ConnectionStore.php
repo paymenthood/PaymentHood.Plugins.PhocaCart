@@ -77,6 +77,14 @@ final class ConnectionStore
         'sandbox_webhook_secret',
     ];
 
+    /** What clearIfStill() did: removed the connection, kept a newer one, or could not write. */
+    public const CLEARED      = 1;
+    public const KEPT_NEWER   = 2;
+    public const CLEAR_FAILED = 0;
+
+    /** The fields that tell one connection from another: a connection saved since has other keys or apps. */
+    private const IDENTITY_FIELDS = ['live_app_id', 'live_token', 'sandbox_app_id', 'sandbox_token'];
+
     /** @var array<string, string>|null Request-scope copy of the stored connection */
     private static ?array $connection = null;
 
@@ -138,10 +146,46 @@ final class ConnectionStore
         return $connection !== [] && self::write($connection);
     }
 
-    /** Removes the stored connection. */
-    public static function clear(): bool
+    /**
+     * What custom_data holds of a connection now, whole or not, read past the request's copy: each of its fields that is a
+     * string, [] where it holds none or cannot be read. load() then gives the whole connection of this same read.
+     *
+     * @return array<string, string>
+     */
+    public static function snapshot(): array
     {
-        return self::write(null);
+        try {
+            $row = self::readPluginRow();
+        } catch (\Exception $e) {
+            return [];
+        }
+
+        $stored           = $row ? self::storedIn($row) : null;
+        self::$connection = self::complete($stored);
+
+        return is_array($stored) ? array_filter($stored, 'is_string') : [];
+    }
+
+    /**
+     * Removes the stored connection where it is still the one $snapshot read: read again here, past the request's copy, a
+     * connection saved since (other keys or apps) is kept. One that is gone meanwhile is removed again, which changes nothing.
+     *
+     * @param  array<string, string> $snapshot What snapshot() read
+     * @return int self::CLEARED, self::KEPT_NEWER or self::CLEAR_FAILED
+     */
+    public static function clearIfStill(array $snapshot): int
+    {
+        $now = self::snapshot();
+
+        if (($now['live_token'] ?? '') !== '' || ($now['sandbox_token'] ?? '') !== '') {
+            foreach (self::IDENTITY_FIELDS as $field) {
+                if (($now[$field] ?? '') !== ($snapshot[$field] ?? '')) {
+                    return self::KEPT_NEWER;
+                }
+            }
+        }
+
+        return self::write(null) ? self::CLEARED : self::CLEAR_FAILED;
     }
 
     /**

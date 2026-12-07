@@ -207,10 +207,18 @@ if (($argv[1] ?? '') === 'child-pay') {
         'request-host'         => [],
         'events-missing'       => [],
         'events-missing-other' => [],
+        'socket-first'         => [],
+        'no-safe-transport'    => [],
+        'redirected'           => ['create' => [307, '']],
     ][$scenario] ?? ['create' => [404, '']]);
 
     if ($scenario === 'note-fails') {
         World::$dbFailsWrites = true;
+    }
+
+    // A site without curl, whose Joomla takes its socket transport before stream; one with neither curl nor stream.
+    if ($scenario === 'socket-first' || $scenario === 'no-safe-transport') {
+        World::$transports = $scenario === 'socket-first' ? ['socket', 'stream'] : ['socket'];
     }
 
     // What another request does between the pay action's own checks and the lock of the order's row.
@@ -323,6 +331,7 @@ $finished   = false;
 $secrets    = [];
 $outputs    = [];
 $childLogs  = [];
+$childCalls = [];
 $allHeaders = [];
 $lastEvent  = null;
 
@@ -643,13 +652,14 @@ function payForm(int $orderId): string
 /** The pay action of the plugin, run in a process of its own: what it did, as the child-pay part of this file tells it. */
 function payInChild(string $scenario): array
 {
-    global $childLogs;
+    global $childLogs, $childCalls;
 
     $answer = json_decode((string) shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__FILE__) . ' child-pay ' . escapeshellarg($scenario)), true);
     $answer = is_array($answer) ? $answer : ['output' => '', 'code' => 0, 'location' => null, 'calls' => [], 'logs' => [], 'messages' => [],
         'statusChanges' => [], 'writes' => [], 'params' => []];
 
-    $childLogs = array_merge($childLogs, $answer['logs']);
+    $childLogs  = array_merge($childLogs, $answer['logs']);
+    $childCalls = array_merge($childCalls, $answer['calls']);
 
     return $answer;
 }
@@ -1989,6 +1999,7 @@ foreach ([
     'amount-no-currency'  => 'a payment of an amount without its currency',
     'lookup-refused-quoting' => 'a lookup of a payment of other input refused, its detail quoting the request',
     'note-fails'          => 'a payment that cannot be noted on its order',
+    'redirected'          => 'a payment answered with a redirect (307), which is not followed',
 ] as $scenario => $what) {
     $retry = payInChild($scenario);
     $retryPages[] = $retry['output'];
@@ -2273,6 +2284,95 @@ check('its result page asks nothing, and changes nothing', strpos(resultCard(), 
     && Shop::$statusChanges === []);
 
 // ---------------------------------------------------------------------------------------------------------------------
+section('Every call that carries a key goes through curl or stream alone, and follows no redirect');
+
+/** Whether a call carries a key or a token, as its Bearer. */
+function keyed(array $call): bool
+{
+    return str_starts_with((string) ($call['headers']['Authorization'] ?? ''), 'Bearer ');
+}
+
+/** Whether there are calls, and each went through $transport (curl or stream, where only $transport is named) following no redirect. */
+function keptToNoRedirect(array $calls, ?string $transport = null): bool
+{
+    return $calls !== [] && array_reduce($calls, static fn (bool $ok, array $call): bool => $ok && $call['followsRedirects'] === false
+        && ($transport === null ? in_array($call['transport'], ['curl', 'stream'], true) : $call['transport'] === $transport), true);
+}
+
+$socketFirst = payInChild('socket-first');
+check('a site without curl, whose Joomla takes its socket transport first: the pay action\'s payment and its checkout session go through stream, following no redirect, and the buyer goes to pay',
+    count(callsOf($socketFirst['calls'], 'POST')) === 2 && keptToNoRedirect(array_values(array_filter($socketFirst['calls'], 'keyed')), 'stream')
+    && $socketFirst['location'] === CHECKOUT_URL);
+
+shop();
+World::$transports = ['socket', 'stream'];
+$keyedCalls        = [];
+payForm(ORDER_ID);
+$keyedCalls = array_merge($keyedCalls, array_filter(World::$httpCalls, 'keyed'));
+bound();
+ordersResultPage();
+$keyedCalls = array_merge($keyedCalls, array_filter(World::$httpCalls, 'keyed'));
+liveEvent();
+$keyedCalls = array_values(array_merge($keyedCalls, array_filter(World::$httpCalls, 'keyed')));
+check('and so do the payment page\'s list of gateways, an event\'s read of its payment and the result page\'s, there too',
+    keptToNoRedirect($keyedCalls, 'stream') && count(array_filter($keyedCalls, static fn (array $call): bool => str_contains($call['url'], '/payment-profiles?'))) === 1
+    && count(array_filter($keyedCalls, static fn (array $call): bool => str_ends_with($call['url'], '/payments/' . PAYMENT_ID))) >= 2);
+
+$noTransport  = payInChild('no-safe-transport');
+$retryPages[] = $noTransport['output'];
+check('a site with neither curl nor stream makes no call with a key: the pay action asks the buyer to try again, as where PaymentHood cannot be reached (503)',
+    array_filter($noTransport['calls'], 'keyed') === [] && $noTransport['code'] === 503 && $noTransport['params'] === []
+    && strpos($noTransport['output'], 'PLG_PCP_PAYMENTHOOD_PAYMENT_PAGE_UNAVAILABLE') !== false);
+
+shop();
+World::$transports = ['socket'];
+bound();
+liveEvent();
+check('and an event there, whose payment cannot be read, is answered 502 for PaymentHood to send again, its order as it was',
+    http_response_code() === 502 && array_filter(World::$httpCalls, 'keyed') === [] && Shop::$statusChanges === []);
+http_response_code(200);
+
+$redirected = payInChild('redirected');
+check('a payment answered with a redirect (307): the redirect is not followed, its call kept to curl or stream, and the buyer asked to try again',
+    keptToNoRedirect(array_values(array_filter($redirected['calls'], 'keyed'))) && count($redirected['calls']) === 1 && $redirected['code'] === 503);
+
+// The client itself: whatever the method, a call with a key takes that path, so a call added later cannot slip past it; a
+// call without one (the console's anonymous lists) takes Joomla's own choice.
+shop();
+World::$transports = ['socket', 'stream'];
+World::$http       = static fn (): array => [204, ''];
+World::$httpCalls  = [];
+
+foreach (['GET' => null, 'POST' => (object) [], 'PUT' => (object) [], 'DELETE' => null] as $method => $body) {
+    \Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ApiClient::send($method, MERCHANT_API . 'liveapp/anything', LIVE_KEY, $body);
+}
+
+\Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ApiClient::send('GET', 'https://console-api.paymenthood.com/api/apps/liveapp/payment-profiles/payment-checkout-methods');
+check('the client sends a call with a key, whatever its method, through stream alone, following no redirect; one without a key as Joomla chooses',
+    count(World::$httpCalls) === 5 && keptToNoRedirect(array_slice(World::$httpCalls, 0, 4), 'stream') && World::$httpCalls[4]['transport'] === 'socket');
+
+// And every call of the plugin goes through that client: no other code of it opens a connection, and the one other that asks
+// Joomla for an HTTP client (the providers' icons) sends no key.
+$bypasses = [];
+
+foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(__DIR__ . '/../src', FilesystemIterator::SKIP_DOTS)) as $file) {
+    $code = (string) file_get_contents((string) $file);
+
+    if (basename((string) $file) !== 'ApiClient.php' && (
+        preg_match('/\b(curl_init|curl_exec|fsockopen|stream_socket_client|stream_context_create)\s*\(|(file_get_contents|fopen)\s*\(\s*[\'"]https?:/', $code) === 1
+        || (strpos($code, 'HttpFactory') !== false && stripos($code, 'Authorization') !== false)
+    )) {
+        $bypasses[] = basename((string) $file);
+    }
+}
+
+check('every call that carries a key goes through the client\'s one method: no other code of the plugin calls out with a key', $bypasses === []);
+
+$allKeyed = array_values(array_filter(array_merge(World::$allHttpCalls, $childCalls), 'keyed'));
+check(sprintf('every call this file\'s runs made with a key (%d: payments, sessions, reads, lists of gateways) kept to curl or stream, following no redirect', count($allKeyed)),
+    count($allKeyed) > 100 && keptToNoRedirect($allKeyed));
+
+// ---------------------------------------------------------------------------------------------------------------------
 section('Nothing secret is written down');
 
 $proofs  = [proofOf(ORDER_ID), proofOf(OTHER_ID)];
@@ -2306,7 +2406,7 @@ check('a retry page holds no secret but its own order\'s pay address', array_fil
     }
 
     return strpos($page, proofOf(OTHER_ID)) !== false;
-}) === [] && count($retryPages) === 18);
+}) === [] && count($retryPages) === 20);
 
 echo "\n" . ($failures === 0 ? 'All checks passed.' : "$failures check(s) FAILED.") . "\n";
 ob_end_flush();

@@ -43,6 +43,8 @@ const PUBLIC_QUERY  = ['option' => 'com_ajax', 'group' => 'pcp', 'plugin' => 'pa
 const PROJECT_A     = '5f0c9a1e-2b3c-4d5e-8f90-a1b2c3d4e5f6';
 const PROJECT_B     = '0a1b2c3d-4e5f-4a6b-9c8d-7e6f5a4b3c2d';
 const EVENTS_URL    = 'https://shop.example/index.php?option=com_phocacart&view=response&task=response.paymentwebhook&type=paymenthood';
+// Where a shop's key retires itself at PaymentHood, the key that calls it as the Bearer.
+const SHOP_KEY_URL  = 'https://console-api.paymenthood.com/api/shop-keys/current';
 
 /** The id of the shop a project's app joined: a GUID, as the console gives it. */
 function shopIdOf(string $prefix, string $mode): string
@@ -285,15 +287,20 @@ function projectAnswer(string $projectId, string $name, string $prefix, int $iss
 }
 
 /**
- * Paymenthood's side: the project API answers $code and $body; a shop's event subscription answers $putCode; an app has a
- * gateway or none (the console's anonymous list of its checkout methods), and is active or not (v2's app, whose own
- * isSetupCompleted, the console's onboarding, says no to show it is not what the settings ask).
+ * Paymenthood's side: the project API answers $code and $body; a shop's event subscription answers $putCode; a shop's key
+ * that retires itself is retired (204); an app has a gateway or none (the console's anonymous list of its checkout
+ * methods), and is active or not (v2's app, whose own isSetupCompleted, the console's onboarding, says no to show it is
+ * not what the settings ask).
  */
 function paymenthoodAnswers(int $code, string $body, int $putCode = 200, bool $hasGateway = true, bool $isActive = true, ?array $appAnswer = null): void
 {
     World::$http = static function (string $method, string $url) use ($code, $body, $putCode, $hasGateway, $isActive, $appAnswer) {
         if ($method === 'POST' && substr($url, -12) === '/connections') {
             return [$code, $body];
+        }
+
+        if ($method === 'DELETE' && $url === SHOP_KEY_URL) {
+            return [204, ''];
         }
 
         if ($method === 'PUT') {
@@ -324,6 +331,39 @@ function callsOf(string $method): array
     return array_values(array_filter(World::$httpCalls, static function (array $call) use ($method): bool {
         return $call['method'] === $method;
     }));
+}
+
+/** The event subscriptions that name an events address: a connection's own, not the end of a shop's events. */
+function subscriptionsSet(): array
+{
+    return array_values(array_filter(callsOf('PUT'), static function (array $call): bool {
+        return (json_decode((string) $call['body'], true)['url'] ?? null) !== null;
+    }));
+}
+
+/**
+ * Whether a text holds a word of an answer or of a transport's error, as the stand-ins below give them: the answer's body
+ * mark, its message or type name, or a transport's error text. A log has the status and a reason of the plugin's own alone.
+ */
+function holdsAnswerText(string $text): bool
+{
+    foreach (['mark-of-the-answer-body', 'TypeName', 'InvalidOperationException', 'AuthenticationException', 'Message=', 'No such key',
+        'Could not resolve host', 'timed out', 'No transport driver', '[removed]'] as $word) {
+        if (strpos($text, $word) !== false) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/** A call as "METHOD address key", and its subscription's events address ("url=..."): what a check of their order compares. */
+function callLine(array $call): string
+{
+    $body = is_string($call['body']) ? json_decode($call['body'], true) : null;
+
+    return $call['method'] . ' ' . $call['url'] . ' ' . substr((string) ($call['headers']['Authorization'] ?? ''), strlen('Bearer '))
+        . (is_array($body) && array_key_exists('url', $body) ? ' url=' . ($body['url'] ?? 'null') : '');
 }
 
 function invokePrivate(string $method)
@@ -704,8 +744,10 @@ $state = pending()['state'];
 World::$httpCalls     = [];
 World::$dbFailsWrites = true;
 comeBack(['paymenthood_state' => $state, 'projectId' => PROJECT_B, 'authorizationCode' => secret('console.code.B')]);
-check('the database refuses the write: the message says so, and no shop is told', messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_SAVE_ERROR'
-    && World::$row->custom_data === $before && callsOf('PUT') === []);
+check('the database refuses the write: the message says so, and no shop of the new connection is told', messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_SAVE_ERROR'
+    && World::$row->custom_data === $before && subscriptionsSet() === []);
+check('and the old connection, still the one stored, is not let go: no old key retired, no old shop\'s events ended',
+    callsOf('DELETE') === [] && callsOf('PUT') === []);
 
 World::reset();
 paymenthoodAnswers(200, projectAnswer(PROJECT_A, 'Shop A', 'a'), 400);
@@ -797,7 +839,7 @@ check('the same project, joined as other shops, gets new webhook tokens', $other
 
 connect(PROJECT_B, projectAnswer(PROJECT_B, 'Shop B', 'b'), 'console.code.4');
 $other = stored();
-$puts  = callsOf('PUT');
+$puts  = subscriptionsSet();
 check('another project replaces the connection whole', $other !== null && $other['project_id'] === PROJECT_B
     && $other['live_app_id'] === 'bapp' && $other['sandbox_app_id'] === 'bapp_sandbox' && $other['live_token'] === 'ph_live_b_key1'
     && $other['live_shop_id'] === shopIdOf('b', 'live'));
@@ -817,6 +859,195 @@ check('and the message says which project it replaced', messageKeys()
     === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop B) PLG_PCP_PAYMENTHOOD_CONNECT_REPLACED(Shop A)');
 
 // ---------------------------------------------------------------------------------------------------------------------
+section('A connect that replaces a connection retires the keys of the one it replaces');
+
+// The answer's body, which no message ever shows; the shops' pages at the console of project A's apps (prefix a).
+const BODY_MARK = 'mark-of-the-answer-body';
+$shopPage = [
+    'live'    => 'https://console.paymenthood.com/apps/aapp/shops/' . shopIdOf('a', 'live'),
+    'sandbox' => 'https://console.paymenthood.com/apps/aapp_sandbox/shops/' . shopIdOf('a', 'sandbox'),
+];
+$subscription = static function (string $prefix, string $mode, string $shop = ''): string {
+    return 'https://console-api.paymenthood.com/api/apps/' . $prefix . ($mode === 'live' ? 'app' : 'app_sandbox') . '/shops/'
+        . shopIdOf($shop !== '' ? $shop : $prefix, $mode) . '/event-subscription';
+};
+
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+World::$logs = [];
+connect(PROJECT_B, projectAnswer(PROJECT_B, 'Shop B', 'b'), 'console.code.B1');
+$lines = array_map('callLine', World::$httpCalls);
+$log   = implode("\n", World::$logs);
+check('another project: once its answer is read, the old shops\' events end with the old keys and each old key retires itself, then the new shops are told',
+    $lines === [
+        'POST https://console-api.paymenthood.com/api/projects/' . PROJECT_B . '/connections console.code.B1',
+        'PUT ' . $subscription('a', 'live') . ' ph_live_a_key1 url=null',
+        'DELETE ' . SHOP_KEY_URL . ' ph_live_a_key1',
+        'PUT ' . $subscription('a', 'sandbox') . ' ph_sandbox_a_key1 url=null',
+        'DELETE ' . SHOP_KEY_URL . ' ph_sandbox_a_key1',
+        'PUT ' . $subscription('b', 'live') . ' ph_live_b_key1 url=' . EVENTS_URL,
+        'PUT ' . $subscription('b', 'sandbox') . ' ph_sandbox_b_key1 url=' . EVENTS_URL,
+    ]);
+check('the old connection is let go only once the new one is stored, so a connect whose store fails keeps it working',
+    count(World::$httpCalls) === 7 && array_reduce(array_slice(World::$httpCalls, 1, 4), static fn (bool $ok, array $call): bool => $ok
+        && strpos((string) $call['storedAtCall'], 'ph_live_b_key1') !== false && strpos((string) $call['storedAtCall'], 'ph_live_a_key1') === false, true));
+check('the old shops\' events end and the old keys retire through curl or stream alone, following no redirect, within 10 seconds',
+    array_reduce(array_slice(World::$httpCalls, 1, 4), static fn (bool $ok, array $call): bool => $ok
+        && in_array($call['transport'], ['curl', 'stream'], true) && $call['followsRedirects'] === false
+        && $call['timeout'] <= 10 && $call['connectTimeout'] <= 10, true));
+check('the new connection is stored and its shops told as before, with no warning', stored() !== null && stored()['live_token'] === 'ph_live_b_key1'
+    && stored()['live_events_subscribed'] === '1' && stored()['sandbox_events_subscribed'] === '1'
+    && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop B) PLG_PCP_PAYMENTHOOD_CONNECT_REPLACED(Shop A)');
+check('the log says of each old app, by its id, that its key was retired', strpos($log, 'Connect: the replaced connection\'s key of app aapp was retired at PaymentHood.') !== false
+    && strpos($log, 'Connect: the replaced connection\'s key of app aapp_sandbox was retired at PaymentHood.') !== false);
+
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a', 1));
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a', 2), 'console.code.A2');
+check('a reconnect to the same shops: their events are not ended, as their new subscription replaces them, and the old keys are retired all the same',
+    array_map('callLine', World::$httpCalls) === [
+        'POST https://console-api.paymenthood.com/api/projects/' . PROJECT_A . '/connections console.code.A2',
+        'DELETE ' . SHOP_KEY_URL . ' ph_live_a_key1',
+        'DELETE ' . SHOP_KEY_URL . ' ph_sandbox_a_key1',
+        'PUT ' . $subscription('a', 'live') . ' ph_live_a_key2 url=' . EVENTS_URL,
+        'PUT ' . $subscription('a', 'sandbox') . ' ph_sandbox_a_key2 url=' . EVENTS_URL,
+    ] && stored()['live_token'] === 'ph_live_a_key2' && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop A)');
+
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a', 3, 'a2'), 'console.code.A3');
+check('the same apps joined as other shops: the old shops\' events end, as no new subscription replaces them, and the old keys are retired',
+    array_map('callLine', World::$httpCalls) === [
+        'POST https://console-api.paymenthood.com/api/projects/' . PROJECT_A . '/connections console.code.A3',
+        'PUT ' . $subscription('a', 'live') . ' ph_live_a_key2 url=null',
+        'DELETE ' . SHOP_KEY_URL . ' ph_live_a_key2',
+        'PUT ' . $subscription('a', 'sandbox') . ' ph_sandbox_a_key2 url=null',
+        'DELETE ' . SHOP_KEY_URL . ' ph_sandbox_a_key2',
+        'PUT ' . $subscription('a', 'live', 'a2') . ' ph_live_a_key3 url=' . EVENTS_URL,
+        'PUT ' . $subscription('a', 'sandbox', 'a2') . ' ph_sandbox_a_key3 url=' . EVENTS_URL,
+    ]);
+
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a', 1));
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a', 1), 'console.code.A4');
+check('a reconnect handed the very keys it holds retires none of them, and ends no events', callsOf('DELETE') === []
+    && count(callsOf('PUT')) === 2 && subscriptionsSet() === callsOf('PUT') && stored()['live_token'] === 'ph_live_a_key1');
+
+// Another connect stored its connection while this one's answer was on its way: that newer one is the one replaced, and let go.
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+paymenthoodAnswers(200, projectAnswer(PROJECT_B, 'Shop B', 'b'));
+$answers     = World::$http;
+World::$http = static function (string $method, string $url, $body, array $headers) use ($answers) {
+    if ($method === 'POST') {
+        World::$row->custom_data = json_encode(['paymenthood_connection' => v2Connection('c')]);
+    }
+
+    return $answers($method, $url, $body, $headers);
+};
+start();
+comeBack(['paymenthood_state' => pending()['state'], 'projectId' => PROJECT_B, 'authorizationCode' => secret('console.code.B6')]);
+check('a connection another connect stored while this one\'s answer was on its way is the one let go, read just before the store',
+    array_column(callsOf('DELETE'), 'headers') === [['Accept' => 'application/json', 'Authorization' => 'Bearer ph_live_c_key'],
+        ['Accept' => 'application/json', 'Authorization' => 'Bearer ph_sandbox_c_key']] && stored()['live_token'] === 'ph_live_b_key1');
+
+// An old key PaymentHood did not confirm retired: the new connection is stored and told all the same, and the administrator is
+// told, beside the connect's own result, to revoke it if it is still active, with the old app's shop page at the console. The
+// log has the status and a reason of the plugin's own, never a word of the answer or of the transport's error.
+foreach ([
+    'the old live key cannot reach PaymentHood' => ['live',
+        new RuntimeException('Could not resolve host: console-api.paymenthood.com (Authorization: Bearer ph_live_a_key1)'),
+        'reason=unreachable HTTP=none'],
+    'the old sandbox key is answered 500' => ['sandbox',
+        [500, '{"TypeName":"InvalidOperationException","Message":"' . BODY_MARK . '"}'], 'reason=unexpected_status HTTP=500'],
+    'the old live key is refused (401)' => ['live',
+        [401, '{"Message":"No such key: ph_live_a_key1 ' . BODY_MARK . '","TypeName":"AuthenticationException"}'],
+        'reason=refused HTTP=401'],
+] as $what => [$mode, $answer, $why]) {
+    World::reset();
+    connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+    paymenthoodAnswers(200, projectAnswer(PROJECT_B, 'Shop B', 'b'));
+    $answers     = World::$http;
+    World::$http = static function (string $method, string $url, $body, array $headers) use ($answers, $mode, $answer) {
+        return $method === 'DELETE' && ($headers['Authorization'] ?? '') === 'Bearer ph_' . $mode . '_a_key1'
+            ? $answer
+            : $answers($method, $url, $body, $headers);
+    };
+    start();
+    $state            = pending()['state'];
+    World::$httpCalls = [];
+    World::$logs      = [];
+    comeBack(['paymenthood_state' => $state, 'projectId' => PROJECT_B, 'authorizationCode' => secret('console.code.B2')]);
+    $appId    = $mode === 'live' ? 'aapp' : 'aapp_sandbox';
+    $log      = implode("\n", World::$logs);
+    $messages = implode("\n", array_column(World::$messages, 'message'));
+
+    check("$what: the new connection is stored and its shops told all the same", stored() !== null && stored()['project_id'] === PROJECT_B
+        && stored()['live_events_subscribed'] === '1' && stored()['sandbox_events_subscribed'] === '1' && count(callsOf('DELETE')) === 2
+        && count(subscriptionsSet()) === 2);
+    check("$what: the connect's message, then a warning that names the old app and links its shop's page",
+        messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop B) PLG_PCP_PAYMENTHOOD_CONNECT_REPLACED(Shop A)'
+            . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_KEY_NOT_RETIRED(PLG_PCP_PAYMENTHOOD_MODE_' . strtoupper($mode) . ', ' . $shopPage[$mode] . ')');
+    check("$what: the log says it of that old app, with its own reason and the status ($why)",
+        strpos($log, "Connect: the replaced connection's key of app $appId was not retired at PaymentHood. $why") !== false);
+    check("$what: no log line and no message holds a key, nor a word of the answer or of the transport's error",
+        strpos($log . $messages, 'ph_live_a_key1') === false && strpos($log . $messages, 'ph_sandbox_a_key1') === false
+        && strpos($log . $messages, 'ph_live_b_key1') === false && !holdsAnswerText($log . $messages));
+}
+
+// The connect's own error is its result: the warning comes beside it.
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+paymenthoodAnswers(200, projectAnswer(PROJECT_B, 'Shop B', 'b'), 400);
+$answers     = World::$http;
+World::$http = static function (string $method, string $url, $body, array $headers) use ($answers) {
+    return $method === 'DELETE' && ($headers['Authorization'] ?? '') === 'Bearer ph_sandbox_a_key1' ? [503, ''] : $answers($method, $url, $body, $headers);
+};
+start();
+comeBack(['paymenthood_state' => pending()['state'], 'projectId' => PROJECT_B, 'authorizationCode' => secret('console.code.B3')]);
+check('no shop can be told and an old key not retired: the connect\'s error, then a warning of each old shop\'s events and of that key',
+    stored()['project_id'] === PROJECT_B
+    && messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_WEBHOOK_WARNING(PLG_PCP_PAYMENTHOOD_MODE_LIVE, PLG_PCP_PAYMENTHOOD_MODE_SANDBOX)'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_EVENTS_NOT_STOPPED(PLG_PCP_PAYMENTHOOD_MODE_LIVE, ' . $shopPage['live'] . ')'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_EVENTS_NOT_STOPPED(PLG_PCP_PAYMENTHOOD_MODE_SANDBOX, ' . $shopPage['sandbox'] . ')'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_KEY_NOT_RETIRED(PLG_PCP_PAYMENTHOOD_MODE_SANDBOX, ' . $shopPage['sandbox'] . ')');
+
+// A reconnect whose old shop's events PaymentHood did not confirm ended, though its key retired: the events' warning alone.
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+paymenthoodAnswers(200, projectAnswer(PROJECT_B, 'Shop B', 'b'));
+$answers     = World::$http;
+World::$http = static function (string $method, string $url, $body, array $headers) use ($answers) {
+    return $method === 'PUT' && ($headers['Authorization'] ?? '') === 'Bearer ph_live_a_key1' ? [500, '{}'] : $answers($method, $url, $body, $headers);
+};
+start();
+World::$logs = [];
+comeBack(['paymenthood_state' => pending()['state'], 'projectId' => PROJECT_B, 'authorizationCode' => secret('console.code.B7')]);
+check('an old shop\'s events not confirmed ended, its key retired: the connect\'s message, then the events\' warning of that old app',
+    stored()['project_id'] === PROJECT_B && count(callsOf('DELETE')) === 2
+    && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_CONNECT_SUCCESS(Shop B) PLG_PCP_PAYMENTHOOD_CONNECT_REPLACED(Shop A)'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_EVENTS_NOT_STOPPED(PLG_PCP_PAYMENTHOOD_MODE_LIVE, ' . $shopPage['live'] . ')'
+    && strpos(implode("\n", World::$logs), "Connect: the replaced connection's events of the shop " . shopIdOf('a', 'live')
+        . ' in app aapp were not confirmed stopped. reason=unexpected_status HTTP=500') !== false);
+
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+$before = World::$row->custom_data;
+paymenthoodAnswers(403, '');
+start();
+$state            = pending()['state'];
+World::$httpCalls = [];
+comeBack(['paymenthood_state' => $state, 'projectId' => PROJECT_B, 'authorizationCode' => secret('console.code.B4')]);
+check('a connect the server refuses retires nothing and ends no events: the old connection stays, working', callsOf('DELETE') === []
+    && callsOf('PUT') === [] && World::$row->custom_data === $before && messageKeys() === 'error:PLG_PCP_PAYMENTHOOD_CONNECT_REFUSED');
+
+World::reset();
+World::$row->custom_data = json_encode(['paymenthood_connection' => v1Connection()]);
+World::request('GET');
+connect(PROJECT_B, projectAnswer(PROJECT_B, 'Shop B', 'b'), 'console.code.B5');
+check('a store connected by v1 tokens, connected again: no token of the old connection is sent anywhere, nor any key retired',
+    stored()['live_token'] === 'ph_live_b_key1' && callsOf('DELETE') === [] && count(World::$httpCalls) === 3
+    && array_filter(World::$httpCalls, static fn (array $call): bool => str_contains(($call['headers']['Authorization'] ?? '') . $call['body'], 'v1token')) === []);
+
+// ---------------------------------------------------------------------------------------------------------------------
 section('Disconnecting');
 
 World::reset();
@@ -827,17 +1058,39 @@ World::$httpCalls = [];
 disconnect([]);
 check('without the form token nothing is removed', stored() === $first && messageKeys() === 'error:JINVALID_TOKEN');
 
+World::$logs = [];
 disconnect();
-$puts = callsOf('PUT');
+$puts    = callsOf('PUT');
+$deletes = callsOf('DELETE');
+$log     = implode("\n", World::$logs);
 check('with it the whole connection is removed, and a connect on its way ends', World::$row->custom_data === ''
     && pending() === null && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS' && World::$redirect === settingsUrl());
 check('each app\'s shop is first told to post its events no more, with its own key, while the connection is still stored', count($puts) === 2
-    && count(World::$httpCalls) === 2
     && $puts[0]['url'] === 'https://console-api.paymenthood.com/api/apps/aapp/shops/' . shopIdOf('a', 'live') . '/event-subscription'
     && $puts[0]['headers']['Authorization'] === 'Bearer ph_live_a_key1' && json_decode((string) $puts[0]['body'], true) === ['url' => null]
     && $puts[1]['url'] === 'https://console-api.paymenthood.com/api/apps/aapp_sandbox/shops/' . shopIdOf('a', 'sandbox') . '/event-subscription'
     && $puts[1]['headers']['Authorization'] === 'Bearer ph_sandbox_a_key1' && json_decode((string) $puts[1]['body'], true) === ['url' => null]
     && strpos((string) $puts[0]['storedAtCall'], 'ph_live_a_key1') !== false && strpos((string) $puts[1]['storedAtCall'], 'ph_live_a_key1') !== false);
+check('then each app\'s key retires itself at PaymentHood, with itself as the Bearer, after its own shop\'s events end and while the connection is still stored',
+    array_column(World::$httpCalls, 'method') === ['PUT', 'DELETE', 'PUT', 'DELETE'] && count($deletes) === 2
+    && $deletes[0]['url'] === SHOP_KEY_URL && $deletes[0]['headers']['Authorization'] === 'Bearer ph_live_a_key1'
+    && $deletes[1]['url'] === SHOP_KEY_URL && $deletes[1]['headers']['Authorization'] === 'Bearer ph_sandbox_a_key1'
+    && strpos((string) $deletes[0]['storedAtCall'], 'ph_live_a_key1') !== false && strpos((string) $deletes[1]['storedAtCall'], 'ph_sandbox_a_key1') !== false);
+check('each with no body, JSON accepted, and following no redirect, as it carries the key', count($deletes) === 2
+    && array_reduce($deletes, static fn (bool $ok, array $call): bool => $ok && $call['body'] === null && !isset($call['headers']['Content-Type'])
+        && ($call['headers']['Accept'] ?? '') === 'application/json' && $call['followsRedirects'] === false, true));
+check('both retired (204): the disconnect\'s message alone, and the log says it of each app by its id',
+    messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS'
+    && strpos($log, 'Disconnect: the key of app aapp was retired at PaymentHood.') !== false
+    && strpos($log, 'Disconnect: the key of app aapp_sandbox was retired at PaymentHood.') !== false);
+check('each shop\'s end of events and each key\'s DELETE wait 10 seconds at most, to connect and in all',
+    count($puts) === 2 && array_reduce(array_merge($puts, $deletes), static fn (bool $ok, array $call): bool => $ok
+        && $call['timeout'] <= 10 && $call['connectTimeout'] <= 10, true));
+check('the log has each call\'s status and a reason of the plugin\'s own: the events stopped, the keys retired',
+    strpos($log, 'Disconnect: the events of the shop ' . shopIdOf('a', 'live') . ' in app aapp were stopped. reason=stopped HTTP=200') !== false
+    && strpos($log, 'Disconnect: the events of the shop ' . shopIdOf('a', 'sandbox') . ' in app aapp_sandbox were stopped. reason=stopped HTTP=200') !== false
+    && strpos($log, 'Disconnect: the key of app aapp was retired at PaymentHood. reason=retired HTTP=204') !== false
+    && strpos($log, 'Disconnect: the key of app aapp_sandbox was retired at PaymentHood. reason=retired HTTP=204') !== false);
 check('the settings are not written', World::$row->params === '{"sandbox":"1","order_status_success":"2"}');
 World::request('GET');
 check('the plugin then has no app and no key to take a payment with', invokePrivate('needsSetup') === true
@@ -851,9 +1104,222 @@ World::reset();
 connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
 paymenthoodAnswers(200, '', 500);
 World::$httpCalls = [];
+World::$logs      = [];
 disconnect();
 check('shops that cannot be told: disconnected all the same, as it is best effort', World::$row->custom_data === ''
-    && count(callsOf('PUT')) === 2 && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS');
+    && count(callsOf('PUT')) === 2);
+check('and their keys are retired all the same, each after its shop was asked', array_column(World::$httpCalls, 'method') === ['PUT', 'DELETE', 'PUT', 'DELETE']);
+check('and the admin is told, of each app, that its events may still come, though its key retired, with its shop\'s page',
+    messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_EVENTS_NOT_STOPPED(PLG_PCP_PAYMENTHOOD_MODE_LIVE, ' . $shopPage['live'] . ')'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_EVENTS_NOT_STOPPED(PLG_PCP_PAYMENTHOOD_MODE_SANDBOX, ' . $shopPage['sandbox'] . ')'
+    && strpos(implode("\n", World::$logs), 'Disconnect: the events of the shop ' . shopIdOf('a', 'live')
+        . ' in app aapp were not confirmed stopped. reason=unexpected_status HTTP=500') !== false);
+
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+World::$http = static function (string $method, string $url, $body, array $headers) {
+    if ($method === 'DELETE') {
+        return [204, ''];
+    }
+
+    return ($headers['Authorization'] ?? '') === 'Bearer ph_sandbox_a_key1' ? [202, ''] : [200, '{}'];
+};
+disconnect();
+check('an end of events answered 202, not 200, is not confirmed: the events\' warning of that app alone',
+    messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_EVENTS_NOT_STOPPED(PLG_PCP_PAYMENTHOOD_MODE_SANDBOX, ' . $shopPage['sandbox'] . ')');
+
+// Joomla takes its socket transport where curl is missing, and that one follows a redirect with the request's headers.
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+World::$transports = ['socket', 'stream'];
+World::$httpCalls  = [];
+disconnect();
+check('a site without curl: each shop\'s end of events and each key\'s DELETE go through stream, never the socket transport, following no redirect',
+    array_column(World::$httpCalls, 'method') === ['PUT', 'DELETE', 'PUT', 'DELETE']
+    && array_values(array_unique(array_column(World::$httpCalls, 'transport'))) === ['stream']
+    && !in_array(true, array_column(World::$httpCalls, 'followsRedirects'), true)
+    && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS');
+
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+World::$transports = ['socket'];
+World::$httpCalls  = [];
+World::$logs       = [];
+disconnect();
+check('a site with neither curl nor stream: no call is made with a key, the shop is disconnected, and each app gets both warnings',
+    World::$httpCalls === [] && World::$row->custom_data === ''
+    && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_EVENTS_NOT_STOPPED(PLG_PCP_PAYMENTHOOD_MODE_LIVE, ' . $shopPage['live'] . ')'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_KEY_NOT_RETIRED(PLG_PCP_PAYMENTHOOD_MODE_LIVE, ' . $shopPage['live'] . ')'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_EVENTS_NOT_STOPPED(PLG_PCP_PAYMENTHOOD_MODE_SANDBOX, ' . $shopPage['sandbox'] . ')'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_KEY_NOT_RETIRED(PLG_PCP_PAYMENTHOOD_MODE_SANDBOX, ' . $shopPage['sandbox'] . ')'
+    && substr_count(implode("\n", World::$logs), 'reason=no_safe_transport HTTP=none') === 4);
+
+World::reset();
+World::$transports = ['socket', 'stream'];
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+check('a connect\'s subscriptions, which carry the shops\' keys, go through stream too, never the socket transport, following no redirect',
+    count(subscriptionsSet()) === 2 && array_values(array_unique(array_column(subscriptionsSet(), 'transport'))) === ['stream']
+    && !in_array(true, array_column(subscriptionsSet(), 'followsRedirects'), true) && stored()['live_events_subscribed'] === '1');
+
+// Another administrator's connect stored a newer connection while this disconnect's calls were on their way: it stays.
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+$newer       = json_encode(['paymenthood_connection' => v2Connection('n')]);
+World::$http = static function (string $method, string $url, $body, array $headers) use ($newer) {
+    if ($method === 'DELETE' && ($headers['Authorization'] ?? '') === 'Bearer ph_live_a_key1') {
+        World::$row->custom_data = $newer;
+    }
+
+    return $method === 'DELETE' ? [204, ''] : [200, '{}'];
+};
+World::$httpCalls = [];
+disconnect();
+check('a connection another connect stored while the disconnect\'s calls were on their way is kept, and the admin is told so',
+    World::$row->custom_data === $newer && messageKeys() === 'warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_KEPT_NEWER');
+check('and every call of the disconnect was made with the connection it read at its start, never the newer one',
+    array_map('callLine', World::$httpCalls) === [
+        'PUT ' . $subscription('a', 'live') . ' ph_live_a_key1 url=null',
+        'DELETE ' . SHOP_KEY_URL . ' ph_live_a_key1',
+        'PUT ' . $subscription('a', 'sandbox') . ' ph_sandbox_a_key1 url=null',
+        'DELETE ' . SHOP_KEY_URL . ' ph_sandbox_a_key1',
+    ]);
+
+// One app's key that PaymentHood did not confirm retired: the shop forgets it all the same, and the administrator is told to
+// revoke it if it is still active, with its shop's page at the console. Only 204 is retired; the log has the status and a
+// reason of the plugin's own, never a word of the answer or of the transport's error.
+foreach ([
+    'the live app\'s key cannot reach PaymentHood' => ['live',
+        new RuntimeException('Could not resolve host: console-api.paymenthood.com (Authorization: Bearer ph_live_a_key1)'),
+        'reason=unreachable HTTP=none'],
+    'the sandbox app\'s key is answered 500' => ['sandbox',
+        [500, '{"TypeName":"InvalidOperationException","Message":"' . BODY_MARK . '"}'], 'reason=unexpected_status HTTP=500'],
+    'the live app\'s key is refused (401)' => ['live',
+        [401, '{"Data":{},"Cause":null,"Message":"No such key: ph_live_a_key1 ' . BODY_MARK . '","TypeName":"AuthenticationException","TypeFullName":"System.Security.Authentication.AuthenticationException"}'],
+        'reason=refused HTTP=401'],
+    'the sandbox app\'s key is answered with a redirect (307)' => ['sandbox', [307, ''], 'reason=redirect HTTP=307'],
+    'the live app\'s key is answered 200, not 204' => ['live', [200, '{"retired":true}'], 'reason=unexpected_status HTTP=200'],
+] as $what => [$mode, $answer, $why]) {
+    World::reset();
+    connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+    World::$http = static function (string $method, string $url, $body, array $headers) use ($mode, $answer) {
+        if ($method === 'DELETE') {
+            return ($headers['Authorization'] ?? '') === 'Bearer ph_' . $mode . '_a_key1' ? $answer : [204, ''];
+        }
+
+        return [200, '{}'];
+    };
+    World::$httpCalls = [];
+    World::$logs      = [];
+    disconnect();
+    $appId = $mode === 'live' ? 'aapp' : 'aapp_sandbox';
+    $other = $mode === 'live' ? 'aapp_sandbox' : 'aapp';
+    $log   = implode("\n", World::$logs);
+
+    check("$what: disconnected all the same, and both keys were asked to retire", World::$row->custom_data === ''
+        && array_column(World::$httpCalls, 'method') === ['PUT', 'DELETE', 'PUT', 'DELETE'] && World::$redirect === settingsUrl());
+    check("$what: the disconnect's message, then a warning that names that app and its shop's page, and not the other",
+        messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_KEY_NOT_RETIRED(PLG_PCP_PAYMENTHOOD_MODE_'
+            . strtoupper($mode) . ', ' . $shopPage[$mode] . ')');
+    check("$what: the log says it of that app, with its own reason and the status ($why), and of the other that it was retired",
+        strpos($log, "Disconnect: the key of app $appId was not retired at PaymentHood. $why") !== false
+        && strpos($log, "Disconnect: the key of app $other was retired at PaymentHood.") !== false);
+    check("$what: no log line and no message holds the key, nor a word of the answer or of the transport's error",
+        strpos($log . implode("\n", array_column(World::$messages, 'message')), 'ph_live_a_key1') === false
+        && strpos($log . implode("\n", array_column(World::$messages, 'message')), 'ph_sandbox_a_key1') === false
+        && !holdsAnswerText($log . implode("\n", array_column(World::$messages, 'message'))));
+}
+
+World::reset();
+connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
+World::$http = static function () {
+    return new RuntimeException('Connection timed out after 10001 milliseconds');
+};
+World::$httpCalls = [];
+World::$logs      = [];
+disconnect();
+check('PaymentHood cannot be reached at all: disconnected all the same, with both warnings for each app, live first',
+    World::$row->custom_data === '' && count(callsOf('DELETE')) === 2
+    && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_EVENTS_NOT_STOPPED(PLG_PCP_PAYMENTHOOD_MODE_LIVE, ' . $shopPage['live'] . ')'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_KEY_NOT_RETIRED(PLG_PCP_PAYMENTHOOD_MODE_LIVE, ' . $shopPage['live'] . ')'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_EVENTS_NOT_STOPPED(PLG_PCP_PAYMENTHOOD_MODE_SANDBOX, ' . $shopPage['sandbox'] . ')'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_KEY_NOT_RETIRED(PLG_PCP_PAYMENTHOOD_MODE_SANDBOX, ' . $shopPage['sandbox'] . ')'
+    && !holdsAnswerText(implode("\n", World::$logs)));
+
+// A key that is no v2 key is PaymentHood's in no way: the check of its form comes before any call, so nothing at all is sent
+// with it, and nothing is told of it.
+World::reset();
+World::$row->custom_data = json_encode(['paymenthood_connection' => ['live_token' => secret('ph_a_live_key_of_no_mode')] + v2Connection('a')]);
+paymenthoodAnswers(200, '');
+World::request('GET');
+disconnect();
+check('a key that is no v2 key (neither ph_live_ nor ph_sandbox_) is sent nowhere, not even to end its shop\'s events; the other app\'s is retired',
+    World::$row->custom_data === '' && array_map('callLine', World::$httpCalls) === [
+        'PUT ' . $subscription('a', 'sandbox') . ' ph_sandbox_a_key url=null',
+        'DELETE ' . SHOP_KEY_URL . ' ph_sandbox_a_key',
+    ] && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS');
+
+// A v2 key in the other app's slot is still a key PaymentHood holds: retired, and named by its own mode where it is not.
+World::reset();
+World::$row->custom_data = json_encode(['paymenthood_connection' => ['live_token' => secret('ph_sandbox_in_the_live_slot')] + v2Connection('a')]);
+World::$http = static function (string $method, string $url, $body, array $headers) {
+    if ($method === 'DELETE') {
+        return ($headers['Authorization'] ?? '') === 'Bearer ph_sandbox_in_the_live_slot' ? [500, '{}'] : [204, ''];
+    }
+
+    return [200, '{}'];
+};
+World::request('GET');
+disconnect();
+check('a v2 key in the other app\'s slot is retired all the same; not retired, its warning names its own mode, with its slot\'s shop page',
+    World::$row->custom_data === '' && in_array('DELETE ' . SHOP_KEY_URL . ' ph_sandbox_in_the_live_slot', array_map('callLine', World::$httpCalls), true)
+    && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_KEY_NOT_RETIRED(PLG_PCP_PAYMENTHOOD_MODE_SANDBOX, ' . $shopPage['live'] . ')');
+
+// A connection held in part (no shop, no sandbox app): its v2 key is retired all the same; its events cannot be ended without
+// its shop's id, which the admin is told, with the console's apps page, as no shop's page can be named.
+World::reset();
+World::$row->custom_data = json_encode(['paymenthood_connection' => ['project_id' => PROJECT_A, 'live_app_id' => 'aapp', 'live_token' => secret('ph_live_partial_key')]]);
+paymenthoodAnswers(200, '');
+World::request('GET');
+World::$logs = [];
+disconnect();
+check('a connection held in part: its v2 key is retired, and the events\' warning links the console\'s apps, for want of the shop\'s id',
+    World::$row->custom_data === '' && array_map('callLine', World::$httpCalls) === ['DELETE ' . SHOP_KEY_URL . ' ph_live_partial_key']
+    && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS'
+        . ' | warning:PLG_PCP_PAYMENTHOOD_DISCONNECT_EVENTS_NOT_STOPPED(PLG_PCP_PAYMENTHOOD_MODE_LIVE, https://console.paymenthood.com/apps)'
+    && strpos(implode("\n", World::$logs), 'Disconnect: the events of the shop (none) in app aapp were not confirmed stopped. reason=no_shop_id HTTP=none') !== false);
+
+World::reset();
+World::$row->custom_data = json_encode(['paymenthood_connection' => v1Connection()]);
+paymenthoodAnswers(200, '');
+World::request('GET');
+disconnect();
+check('a connection of v1 tokens (1.1.0): no token is sent anywhere, the connection is removed, and the disconnect\'s message alone',
+    World::$httpCalls === [] && World::$row->custom_data === '' && messageKeys() === 'message:PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS');
+
+// The warnings' words, the same in the five plugins, with the shop's page as the link: Joomla shows a message as HTML.
+// Read as Joomla reads a language file (LanguageHelper::parseIniFile).
+$language = array_map(static fn (string $text): string => str_replace('\"', '"', $text),
+    parse_ini_string((string) file_get_contents(__DIR__ . '/../language/en-GB/plg_pcp_paymenthood.ini'), false, INI_SCANNER_RAW));
+$shopLink = '<a href="' . $shopPage['live'] . '" target="_blank" rel="noopener noreferrer">its shop\'s page</a>';
+
+foreach ([
+    'PLG_PCP_PAYMENTHOOD_DISCONNECT_KEY_NOT_RETIRED'    => 'PaymentHood could not confirm that the store\'s key of the Live app was retired; if it is still active, revoke it in the PaymentHood console, on its shop\'s page.',
+    'PLG_PCP_PAYMENTHOOD_DISCONNECT_EVENTS_NOT_STOPPED' => 'PaymentHood could not confirm that the store\'s events of the Live app were stopped, so it may still send them; stop them in the PaymentHood console, on its shop\'s page.',
+] as $key => $words) {
+    $text = sprintf($language[$key] ?? '', 'Live', $shopPage['live']);
+    check("the warning $key says, of the app named: \"$words\", its shop's page the link", strip_tags($text) === $words && strpos($text, $shopLink) !== false);
+}
+
+check('a disconnect that kept a newer connection says so', ($language['PLG_PCP_PAYMENTHOOD_DISCONNECT_KEPT_NEWER'] ?? '')
+    === 'The store was connected again while it was being disconnected, so that newer connection was kept.');
+check('a disconnect the database refused no longer says the shop is still connected, as its keys may be retired already',
+    strpos($language['PLG_PCP_PAYMENTHOOD_DISCONNECT_ERROR'] ?? 'still connected', 'still connected') === false
+    && strpos($language['PLG_PCP_PAYMENTHOOD_DISCONNECT_ERROR'] ?? '', 'retired') !== false);
 
 World::reset();
 connect(PROJECT_A, projectAnswer(PROJECT_A, 'Shop A', 'a'));
@@ -1210,6 +1676,17 @@ if (defined('CURLOPT_CONNECTTIMEOUT')) {
 } else {
     echo "skip  PHP's curl is not loaded here: the connect's own time limit cannot be checked\n";
 }
+
+// A call that carries a key or the console's code (as its Bearer) goes through curl or stream alone, following no redirect:
+// Joomla's socket transport would follow one with the request's headers.
+$withBearer = array_values(array_filter(World::$allHttpCalls, static function (array $call): bool {
+    return str_starts_with((string) ($call['headers']['Authorization'] ?? ''), 'Bearer ');
+}));
+$astray     = array_filter($withBearer, static function (array $call): bool {
+    return !in_array($call['transport'], ['curl', 'stream'], true) || $call['followsRedirects'] !== false;
+});
+check(sprintf('every call that carries a key or the console\'s code (%d: the connect\'s exchange, the settings\' reads, the subscriptions, the retirements) kept to curl or stream, following no redirect',
+    count($withBearer)), count($withBearer) > 50 && $astray === []);
 
 // ---------------------------------------------------------------------------------------------------------------------
 section('Nothing secret is written down');

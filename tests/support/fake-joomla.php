@@ -80,6 +80,12 @@ namespace PaymenthoodChecks {
         /** @var callable|null fn(string $method, string $url, ?string $body, array $headers): array{0: int, 1: string}|\Throwable */
         public static $http = null;
 
+        /**
+         * The HTTP transports the site has, in the order Joomla prefers them where a caller names none (curl first, then
+         * the rest alphabetically: socket before stream).
+         */
+        public static array $transports = ['curl', 'socket', 'stream'];
+
         public static ?FakeApplication $app = null;
         public static ?FakeDatabase $db = null;
         public static ?\Joomla\CMS\Session\Session $session = null;
@@ -107,6 +113,7 @@ namespace PaymenthoodChecks {
             self::$logs          = [];
             self::$httpCalls     = [];
             self::$http          = null;
+            self::$transports    = ['curl', 'socket', 'stream'];
             self::$app           = new FakeApplication();
             self::$db            = new FakeDatabase();
             self::$session       = new \Joomla\CMS\Session\Session();
@@ -562,9 +569,25 @@ namespace PaymenthoodChecks {
         /** The options HttpFactory::getHttp() was given: curl's own (transport.curl) among them. */
         private array $options;
 
-        public function __construct(array $options = [])
+        /** The transport Joomla chose: curl, socket or stream. */
+        private string $transport;
+
+        public function __construct(array $options = [], string $transport = 'curl')
         {
-            $this->options = $options;
+            $this->options   = $options;
+            $this->transport = $transport;
+        }
+
+        /** The transport Joomla takes of $adapters (or of all it has, in its own order), as HttpFactory picks it; null for none. */
+        public static function transportOf($adapters): ?string
+        {
+            foreach ($adapters === null ? World::$transports : (array) $adapters as $adapter) {
+                if (in_array($adapter, World::$transports, true)) {
+                    return $adapter;
+                }
+            }
+
+            return null;
         }
 
         public function get($url, $headers = [], $timeout = null)
@@ -582,6 +605,11 @@ namespace PaymenthoodChecks {
             return $this->call('PUT', $url, $data, $headers, $timeout);
         }
 
+        public function delete($url, $headers = [], $timeout = null, $data = null)
+        {
+            return $this->call('DELETE', $url, $data, $headers, $timeout);
+        }
+
         private function call(string $method, string $url, $body, array $headers, $timeout)
         {
             World::$httpCalls[] = [
@@ -596,6 +624,13 @@ namespace PaymenthoodChecks {
                 'connectTimeout' => defined('CURLOPT_CONNECTTIMEOUT')
                     ? ($this->options['transport.curl'][CURLOPT_CONNECTTIMEOUT] ?? $timeout)
                     : $timeout,
+                'transport'      => $this->transport,
+                // Curl and stream follow a redirect unless their follow_location option is false (curl's own option, where
+                // given, decides for curl alone); Joomla's socket transport follows one, with the request's headers, whatever
+                // it is told.
+                'followsRedirects' => $this->transport === 'socket'
+                    || ($this->options['follow_location'] ?? true) !== false
+                    || (defined('CURLOPT_FOLLOWLOCATION') && ($this->options['transport.curl'][CURLOPT_FOLLOWLOCATION] ?? false) === true),
             ];
             World::$allHttpCalls[] = end(World::$httpCalls);
 
@@ -806,11 +841,25 @@ namespace Joomla\CMS\Log {
 
 namespace Joomla\CMS\Http {
 
+    /** Joomla's: the first transport of $adapters the site has (all it has, where none are named), or none. */
     class HttpFactory
     {
         public static function getHttp($options = [], $adapters = null)
         {
-            return new \PaymenthoodChecks\FakeHttp(is_array($options) ? $options : []);
+            $driver = self::getAvailableDriver($options, $adapters);
+
+            if ($driver === false) {
+                throw new \RuntimeException('No transport driver available.');
+            }
+
+            return $driver;
+        }
+
+        public static function getAvailableDriver($options = [], $default = null)
+        {
+            $transport = \PaymenthoodChecks\FakeHttp::transportOf($default);
+
+            return $transport === null ? false : new \PaymenthoodChecks\FakeHttp(is_array($options) ? $options : [], $transport);
         }
     }
 }

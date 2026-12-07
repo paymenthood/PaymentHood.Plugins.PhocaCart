@@ -31,8 +31,25 @@ final class ApiClient
     public const TIMEOUT         = 30;
 
     /**
+     * The transports of Joomla's that take "no redirect": curl and stream. Its socket transport follows a redirect with the
+     * request's headers, a key among them, whatever it is told, and Joomla takes it before stream where curl is missing.
+     */
+    private const NO_REDIRECT_TRANSPORTS = ['curl', 'stream'];
+
+    /** Whether the site has a transport that a call with a key can go through (curl or stream). */
+    public static function hasNoRedirectTransport(): bool
+    {
+        return HttpFactory::getAvailableDriver([], self::NO_REDIRECT_TRANSPORTS) !== false;
+    }
+
+    /**
      * One call: [its HTTP status, its body as decoded JSON, null where it has none]. A body given goes as JSON, where an
      * object stays one: (object) [] is {}. Throws \RuntimeException when no answer came.
+     *
+     * Every call with a $key (a shop's key, or the console's code of a connect, sent as the Bearer) follows no redirect, as
+     * a redirect would take the key elsewhere: a 3xx is its answer. It goes through curl or stream alone, and is not made
+     * where the site has neither (a \RuntimeException, as where PaymentHood cannot be reached). A call without a key goes
+     * through whatever transport Joomla chooses.
      *
      * @param  mixed $body
      * @return array{0: int, 1: mixed}
@@ -52,14 +69,24 @@ final class ApiClient
         }
 
         // Joomla's transports take one timeout, for the connect and the whole call alike: curl is given the connect's apart.
-        $http = HttpFactory::getHttp(
-            defined('CURLOPT_CONNECTTIMEOUT') ? ['transport.curl' => [CURLOPT_CONNECTTIMEOUT => min(self::CONNECT_TIMEOUT, $timeout)]] : []
-        );
+        $options = defined('CURLOPT_CONNECTTIMEOUT') ? ['transport.curl' => [CURLOPT_CONNECTTIMEOUT => min(self::CONNECT_TIMEOUT, $timeout)]] : [];
+
+        // Curl and stream read follow_location; curl is told in its own option too, which Joomla applies last.
+        if ($key !== '') {
+            $options['follow_location'] = false;
+
+            if (defined('CURLOPT_FOLLOWLOCATION')) {
+                $options['transport.curl'][CURLOPT_FOLLOWLOCATION] = false;
+            }
+        }
+
+        $http = HttpFactory::getHttp($options, $key !== '' ? self::NO_REDIRECT_TRANSPORTS : null);
 
         $response = match ($method) {
-            'GET'  => $http->get($url, $headers, $timeout),
-            'POST' => $http->post($url, $payload, $headers, $timeout),
-            'PUT'  => $http->put($url, $payload, $headers, $timeout),
+            'GET'    => $http->get($url, $headers, $timeout),
+            'POST'   => $http->post($url, $payload, $headers, $timeout),
+            'PUT'    => $http->put($url, $payload, $headers, $timeout),
+            'DELETE' => $http->delete($url, $headers, $timeout, $body === null ? null : $payload),
         };
 
         return [(int) $response->code, json_decode((string) $response->body, true)];

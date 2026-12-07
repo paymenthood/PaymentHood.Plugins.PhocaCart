@@ -103,6 +103,10 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
     // The wait of a payment's read (seconds in all): an event, a buyer's page or the pay action waits for it.
     private const READ_TIMEOUT = 10;
 
+    // The wait of each call that lets a connection go (a shop's end of events, a key's retirement), seconds in all: a
+    // disconnect makes up to four, and the administrator's request must end before a host stops it halfway.
+    private const RELEASE_TIMEOUT = 10;
+
     // The currency the last gateway list was read for and named no gateway of (gatewaysFor): the payment page says so,
     // where no wait mends it, and not "temporarily unavailable". '' where the list was not read, or named one.
     private string $noGatewayCurrency = '';
@@ -2057,7 +2061,7 @@ HTML;
      *
      * action=connect       — POST with Joomla's form token: starts a connect and sends the admin to the console
      * action=connectreturn — GET: the one callback, where the console sends the admin back
-     * action=disconnect    — POST with Joomla's form token: removes the stored connection
+     * action=disconnect    — POST with Joomla's form token: retires the shop's keys at PaymentHood and removes the stored connection
      *
      * The event is this plugin's alone. onAjaxPaymenthood is public (the checkout calls it) and
      * the J2Commerce PaymentHood plugin answers it too, so no connect goes through it.
@@ -2290,6 +2294,9 @@ HTML;
             return;
         }
 
+        // The connection this one replaces, as stored right now, whole or not: no call is made between this reading and the
+        // store below, so what is let go after the store is exactly what it replaced.
+        $snapshot    = ConnectionStore::snapshot();
         $previous    = ConnectionStore::load();
         $sameProject = $previous !== [] && strcasecmp($previous['project_id'], $connection['project_id']) === 0;
 
@@ -2317,6 +2324,7 @@ HTML;
 
         // All of it at once, in place of all that was stored before. The sandbox setting is not
         // part of it and is not touched: a connect never switches a shop between sandbox and live.
+        // A store that fails lets nothing go: the connection before stays, working.
         if (!ConnectionStore::save($connection)) {
             $this->log('Connect: the connection could not be stored. projectId=' . $connection['project_id'] . ' userId=' . $userId, Log::ERROR);
             $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_SAVE_ERROR'), 'error');
@@ -2331,6 +2339,11 @@ HTML;
             . ($previous !== [] && !$sameProject ? ' replacedProjectId=' . $previous['project_id'] : '')
             . ' userId=' . $userId
         );
+
+        // The connection this one replaced, now that the new one is stored and before the new shops are told: its shops'
+        // events end, where the new subscriptions will not replace them, and its keys retire, so that no key the shop no
+        // longer holds stays valid. Whatever PaymentHood answers, the connect goes on; what it did not confirm is told.
+        $releaseWarnings = $this->releaseConnection($snapshot, $connection);
 
         // Each app's shop is told where its events go, the shop's events address, and the webhook token they
         // carry there as "Authorization: Bearer {token}". After the connection is stored, so its first events
@@ -2359,15 +2372,15 @@ HTML;
 
         if (!ConnectionStore::save($connection)) {
             $this->log('Connect: which apps\' events are registered could not be stored. projectId=' . $connection['project_id'] . ' userId=' . $userId, Log::ERROR);
-            $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_SAVE_ERROR'), 'error');
+            $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_CONNECT_SAVE_ERROR'), 'error', $releaseWarnings);
 
             return;
         }
 
         // An app whose events could not be registered is not offered at checkout until a reconnect: the connect says so as
-        // an error, and alone.
+        // an error, with no word of success.
         if ($notRegistered !== []) {
-            $this->finishConnect(Text::sprintf('PLG_PCP_PAYMENTHOOD_CONNECT_WEBHOOK_WARNING', implode(', ', $notRegistered)), 'error');
+            $this->finishConnect(Text::sprintf('PLG_PCP_PAYMENTHOOD_CONNECT_WEBHOOK_WARNING', implode(', ', $notRegistered)), 'error', $releaseWarnings);
 
             return;
         }
@@ -2378,36 +2391,198 @@ HTML;
             $message .= ' ' . Text::sprintf('PLG_PCP_PAYMENTHOOD_CONNECT_REPLACED', $this->describeProject($previous));
         }
 
-        $this->finishConnect($message);
+        $this->finishConnect($message, 'message', $releaseWarnings);
     }
 
     /**
      * Removes the stored connection: the project id and name, both app ids, both shop ids, both API
      * keys, both webhook signing secrets and both webhook tokens, or the connection an earlier
      * version left. The plugin then takes no payments until the shop is connected again.
+     *
+     * First each app's shop stops its events and its key is retired at PaymentHood, so that the key is
+     * valid nowhere once the shop forgets it; what PaymentHood did not confirm is named to the
+     * administrator, with the shop's page at the console where it can be done by hand.
+     *
+     * All of it works from one reading of the connection, made at the start: the calls use its keys,
+     * and the stored connection is removed only where it is still that one, so a connect that
+     * another administrator completed meanwhile is kept.
      */
     private function handleAjaxDisconnect(User $user): void
     {
-        $previous = ConnectionStore::load();
+        $snapshot = ConnectionStore::snapshot();
 
         // A connect that is on its way ends with it.
         $this->forgetPendingConnect();
 
-        // Each app's shop stops posting its events here, asked with its own key while the keys are still known: best
-        // effort, as the shop is disconnected all the same.
-        foreach ($previous === [] ? [] : ['live', 'sandbox'] as $mode) {
-            $this->setEventSubscription($previous[$mode . '_app_id'], $previous[$mode . '_shop_id'], $previous[$mode . '_token'], ['url' => null]);
+        // Best effort, as the shop is disconnected all the same, PaymentHood reached or not.
+        $warnings = $this->releaseConnection($snapshot, []);
+
+        switch (ConnectionStore::clearIfStill($snapshot)) {
+            case ConnectionStore::KEPT_NEWER:
+                $this->log('Disconnect: a connection stored meanwhile was kept. userId=' . (int) $user->id, Log::WARNING);
+                $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_DISCONNECT_KEPT_NEWER'), 'warning', $warnings);
+
+                return;
+
+            case ConnectionStore::CLEAR_FAILED:
+                $this->log('Disconnect: the stored connection could not be removed. userId=' . (int) $user->id, Log::ERROR);
+                $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_DISCONNECT_ERROR'), 'error', $warnings);
+
+                return;
         }
 
-        if (!ConnectionStore::clear()) {
-            $this->log('Disconnect: the stored connection could not be removed. userId=' . (int) $user->id, Log::ERROR);
-            $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_DISCONNECT_ERROR'), 'error');
+        $this->log('Disconnect: the stored connection was removed. projectId=' . self::logValue($snapshot['project_id'] ?? '') . ' userId=' . (int) $user->id);
+        $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS'), 'message', $warnings);
+    }
 
-            return;
+    /**
+     * Lets go of the connection $old (what ConnectionStore::snapshot() read, whole or not) at PaymentHood while its keys are
+     * still known: as the shop disconnects ($new is []), or once a connect has stored $new in its place.
+     *
+     * Every v2 key it holds is let go, whatever slot it sits in, by its own mode (ph_live_, ph_sandbox_); anything else is
+     * sent nowhere. Each one's shop is asked to post its events no more, but for a shop that is $new's too, whose new
+     * subscription replaces them (ending them would drop the events in between); then the key retires itself, but for a key
+     * $new holds. Every check of a key comes before the first call. Best effort: what PaymentHood answers changes nothing else.
+     *
+     * @return string[] For the administrator, a warning of each end of events and each key PaymentHood did not confirm (HTML)
+     */
+    private function releaseConnection(array $old, array $new): array
+    {
+        $who      = $new === [] ? 'Disconnect: the ' : 'Connect: the replaced connection\'s ';
+        $newKeys  = [$new['live_token'] ?? '', $new['sandbox_token'] ?? ''];
+        $releases = [];
+
+        foreach (['live', 'sandbox'] as $slot) {
+            $key     = $old[$slot . '_token'] ?? '';
+            $keyMode = str_starts_with($key, 'ph_live_') ? 'live' : (str_starts_with($key, 'ph_sandbox_') ? 'sandbox' : '');
+
+            // The key becomes a request header: nothing but visible ASCII is sent.
+            if ($keyMode === '' || preg_match('/^[\x21-\x7E]{1,8192}$/D', $key) !== 1) {
+                continue;
+            }
+
+            $appId  = (string) ($old[$slot . '_app_id'] ?? '');
+            $shopId = (string) ($old[$slot . '_shop_id'] ?? '');
+            $appId  = preg_match('/^[^\x00-\x1F\x7F]{1,255}$/D', $appId) === 1 ? $appId : '';
+            $shopId = preg_match('/^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/D', $shopId) === 1 ? $shopId : '';
+
+            $releases[] = [
+                'key'      => $key,
+                'appId'    => $appId,
+                'shopId'   => $shopId,
+                'label'    => Text::_($keyMode === 'live' ? 'PLG_PCP_PAYMENTHOOD_MODE_LIVE' : 'PLG_PCP_PAYMENTHOOD_MODE_SANDBOX'),
+                'page'     => htmlspecialchars(
+                    rtrim($this->paymenthood_panel_url, '/') . '/apps'
+                    . ($appId !== '' && $shopId !== '' ? '/' . rawurlencode($appId) . '/shops/' . rawurlencode($shopId) : ''),
+                    ENT_QUOTES,
+                    'UTF-8'
+                ),
+                'keepShop' => $appId !== '' && $appId === ($new[$slot . '_app_id'] ?? '') && $shopId === ($new[$slot . '_shop_id'] ?? ''),
+                'keepKey'  => in_array($key, $newKeys, true),
+            ];
         }
 
-        $this->log('Disconnect: the stored connection was removed. projectId=' . ($previous['project_id'] ?? '(none)') . ' userId=' . (int) $user->id);
-        $this->finishConnect(Text::_('PLG_PCP_PAYMENTHOOD_DISCONNECT_SUCCESS'));
+        $canCall  = $releases === [] || ApiClient::hasNoRedirectTransport();
+        $warnings = [];
+
+        foreach ($releases as $release) {
+            if (!$release['keepShop'] && !$this->endEvents($release['appId'], $release['shopId'], $release['key'], $who, $canCall)) {
+                $warnings[] = Text::sprintf('PLG_PCP_PAYMENTHOOD_DISCONNECT_EVENTS_NOT_STOPPED', $release['label'], $release['page']);
+            }
+
+            if (!$release['keepKey'] && !$this->retireShopKey($release['appId'], $release['key'], $who, $canCall)) {
+                $warnings[] = Text::sprintf('PLG_PCP_PAYMENTHOOD_DISCONNECT_KEY_NOT_RETIRED', $release['label'], $release['page']);
+            }
+        }
+
+        return $warnings;
+    }
+
+    /**
+     * PUT /api/apps/{appId}/shops/{shopId}/event-subscription with no url, the shop's key as the Bearer: the shop's events are
+     * posted no more. Only 200 confirms it. Not sent without the app's and the shop's ids, nor where the site has no
+     * transport that keeps to "no redirect" ($canCall): the request carries the key. The log has the status and a reason of
+     * the plugin's own, never the key nor a word of the answer or of a transport's error.
+     */
+    private function endEvents(string $appId, string $shopId, string $key, string $who, bool $canCall): bool
+    {
+        $line = $who . 'events of the shop ' . ($shopId !== '' ? $shopId : '(none)') . ' in app ' . ($appId !== '' ? $appId : '(none)');
+
+        if ($appId === '' || $shopId === '' || !$canCall) {
+            $reason = $appId === '' ? 'no_app_id' : ($shopId === '' ? 'no_shop_id' : 'no_safe_transport');
+            $this->log($line . ' were not confirmed stopped. reason=' . $reason . ' HTTP=none', Log::WARNING);
+
+            return false;
+        }
+
+        try {
+            [$code] = ApiClient::send('PUT', $this->eventSubscriptionUrl($appId, $shopId), $key, ['url' => null], self::RELEASE_TIMEOUT);
+        } catch (\Throwable $e) {
+            $this->log($line . ' were not confirmed stopped. reason=unreachable HTTP=none', Log::WARNING);
+
+            return false;
+        }
+
+        if ($code === 200) {
+            $this->log($line . ' were stopped. reason=stopped HTTP=200');
+
+            return true;
+        }
+
+        $this->log($line . ' were not confirmed stopped. reason=' . self::failureReason($code) . ' HTTP=' . $code, Log::WARNING);
+
+        return false;
+    }
+
+    /**
+     * DELETE /api/shop-keys/current — the shop's key, sent as the Bearer, retires itself at PaymentHood. Whether it is
+     * retired: only 204 says so (now, or before); a refusal, no answer or any other status is taken as not retired. Not sent
+     * where the site has no transport that keeps to "no redirect" ($canCall): the request carries the key. The log has the
+     * status and a reason of the plugin's own, never the key nor a word of the answer or of a transport's error.
+     */
+    private function retireShopKey(string $appId, string $key, string $who, bool $canCall): bool
+    {
+        $line = $who . 'key of app ' . ($appId !== '' ? $appId : '(none)');
+
+        if (!$canCall) {
+            $this->log($line . ' was not retired at PaymentHood. reason=no_safe_transport HTTP=none', Log::WARNING);
+
+            return false;
+        }
+
+        try {
+            [$code] = ApiClient::send('DELETE', $this->consoleApiUrl('/shop-keys/current'), $key, null, self::RELEASE_TIMEOUT);
+        } catch (\Throwable $e) {
+            $this->log($line . ' was not retired at PaymentHood. reason=unreachable HTTP=none', Log::WARNING);
+
+            return false;
+        }
+
+        if ($code === 204) {
+            $this->log($line . ' was retired at PaymentHood. reason=retired HTTP=204');
+
+            return true;
+        }
+
+        $this->log($line . ' was not retired at PaymentHood. reason=' . self::failureReason($code) . ' HTTP=' . $code, Log::WARNING);
+
+        return false;
+    }
+
+    /** The log's reason for an answer that is not the one asked for. */
+    private static function failureReason(int $code): string
+    {
+        if ($code >= 300 && $code < 400) {
+            return 'redirect';
+        }
+
+        return $code === 401 || $code === 403 ? 'refused' : 'unexpected_status';
+    }
+
+    /** A stored value as a log line may hold it: on one line, '(none)' where it is empty. */
+    private static function logValue(string $value): string
+    {
+        return $value === '' ? '(none)' : (string) preg_replace('/[\x00-\x1F\x7F]+/', ' ', $value);
     }
 
     /**
@@ -2529,29 +2704,34 @@ HTML;
         return $connection;
     }
 
+    /** The console API's address of an app's shop's event subscription. */
+    private function eventSubscriptionUrl(string $appId, string $shopId): string
+    {
+        return $this->consoleApiUrl('/apps/' . rawurlencode($appId) . '/shops/' . rawurlencode($shopId) . '/event-subscription');
+    }
+
     /**
      * PUT /api/apps/{appId}/shops/{shopId}/event-subscription — with the shop's key, tells PaymentHood where to post the
      * shop's events and the header they carry there ($subscription: url, authorizationHeaderScheme "Bearer",
-     * authorizationHeaderParameter the webhook token), or, with no url, to post them no more.
+     * authorizationHeaderParameter the webhook token). The request carries the key, so it follows no redirect, and goes
+     * through no transport that would. (endEvents() posts them no more.)
      */
     private function setEventSubscription(string $appId, string $shopId, string $key, array $subscription): bool
     {
-        $apiUrl  = $this->consoleApiUrl('/apps/' . rawurlencode($appId) . '/shops/' . rawurlencode($shopId) . '/event-subscription');
         $secrets = [$key, (string) ($subscription['authorizationHeaderParameter'] ?? '')];
-        $what    = ($subscription['url'] ?? null) === null ? 'ended' : 'set';
 
         try {
-            [$code, $answer] = ApiClient::send('PUT', $apiUrl, $key, $subscription);
+            [$code, $answer] = ApiClient::send('PUT', $this->eventSubscriptionUrl($appId, $shopId), $key, $subscription);
         } catch (\RuntimeException $e) {
             // The key and the token are cut out of the message, should a transport ever put them there.
-            $this->log('Events: the subscription could not be ' . $what . '. appId=' . $appId . ' error=' . ApiClient::redact($e->getMessage(), $secrets), Log::WARNING);
+            $this->log('Events: the subscription could not be set. appId=' . $appId . ' error=' . ApiClient::redact($e->getMessage(), $secrets), Log::WARNING);
 
             return false;
         }
 
         $done = $code >= 200 && $code < 300;
         $this->log(
-            'Events: subscription of the shop ' . $shopId . ' in app ' . $appId . ($done ? ' ' . $what . '. HTTP=' . $code : ' not ' . $what . '. ' . ApiClient::describe($code, $answer, $secrets)),
+            'Events: subscription of the shop ' . $shopId . ' in app ' . $appId . ($done ? ' set. HTTP=' . $code : ' not set. ' . ApiClient::describe($code, $answer, $secrets)),
             $done ? Log::INFO : Log::WARNING
         );
 
@@ -2590,16 +2770,22 @@ HTML;
     }
 
     /**
-     * Ends a connect action of an administrator: the message goes into Joomla's message queue and
-     * the browser to the plugin's settings, by an address that holds nothing of the connect
-     * (no project id, no code, no state).
+     * Ends a connect action of an administrator: the message, then each of $warnings, go into Joomla's
+     * message queue, which the redirect keeps, and the browser to the plugin's settings, by an address
+     * that holds nothing of the connect (no project id, no code, no state).
+     *
+     * @param string[] $warnings HTML, escaped by the caller
      */
-    private function finishConnect(string $message, string $type = 'message'): void
+    private function finishConnect(string $message, string $type = 'message', array $warnings = []): void
     {
         $app = Factory::getApplication();
 
         if ($message !== '') {
             $app->enqueueMessage($message, $type);
+        }
+
+        foreach ($warnings as $warning) {
+            $app->enqueueMessage($warning, 'warning');
         }
 
         // plugin.edit, not the edit view itself: Joomla shows that view only to a user whose session
