@@ -5,8 +5,8 @@
     <copyright>(C) 2024-2026 OmegaHood LLC</copyright>
     <authorEmail>support@paymenthood.com</authorEmail>
     <authorUrl>https://www.paymenthood.com</authorUrl>
-    <creationDate>2026-12-06</creationDate>
-    <version>1.2.2</version>
+    <creationDate>2026-12-09</creationDate>
+    <version>1.2.3</version>
     <description>PLG_PCP_PAYMENTHOOD_XML_DESCRIPTION</description>
     <namespace path="src">Joomla\Plugin\PhocacartPayment\Paymenthood</namespace>
 

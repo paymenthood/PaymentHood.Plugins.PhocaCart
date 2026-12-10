@@ -37,6 +37,7 @@ require __DIR__ . '/support/fake-phocacart.php';
 require __DIR__ . '/../src/Helper/ApiClient.php';
 require __DIR__ . '/../src/Helper/AssetVersion.php';
 require __DIR__ . '/../src/Helper/ConnectionStore.php';
+require __DIR__ . '/../src/Helper/CurrencyDecimals.php';
 require __DIR__ . '/../src/Helper/OrderProof.php';
 require __DIR__ . '/../src/Helper/ProviderIconHelper.php';
 require __DIR__ . '/../src/Helper/WebhookSignature.php';
@@ -187,6 +188,9 @@ if (($argv[1] ?? '') === 'child-pay') {
         'no-amount'            => ['create' => [201, json_encode(array_diff_key(openPayment(), ['amount' => 1]))]],
         'malformed-amount'     => ['create' => [201, json_encode(openPayment(['amount' => ['value' => '25,00', 'currency' => 'EUR']]))]],
         'amount-no-currency'   => ['create' => [201, json_encode(openPayment(['amount' => ['value' => '25.00']]))]],
+        'jpy'                  => ['create' => [201, json_encode(openPayment(['amount' => ['value' => '1234', 'currency' => 'JPY']]))]],
+        'usd'                  => ['create' => [201, json_encode(openPayment(['amount' => ['value' => '12.50', 'currency' => 'USD']]))]],
+        'jpy-fraction'         => ['create' => [201, json_encode(openPayment(['amount' => ['value' => '1235', 'currency' => 'JPY']]))]],
         'note-fails'           => [],
         'method-changed'       => [],
         'settled-meanwhile'    => [],
@@ -240,6 +244,14 @@ if (($argv[1] ?? '') === 'child-pay') {
 
     if ($scenario === 'no-currency') {
         Shop::$orders[ORDER_ID]->currency_code = '';
+    }
+
+    // An order in a currency of no decimals (JPY), one in a currency of two (USD), and one in JPY whose total has a
+    // fraction of a yen (of a tax, say), which JPY can't hold.
+    if (in_array($scenario, ['jpy', 'usd', 'jpy-fraction'], true)) {
+        Shop::$orders[ORDER_ID]->currency_code = $scenario === 'usd' ? 'USD' : 'JPY';
+        Shop::$totals[ORDER_ID] = [(object) ['type' => 'brutto', 'amount' => ['jpy' => '1234.00', 'usd' => '12.5', 'jpy-fraction' => '1234.56'][$scenario],
+            'amount_currency' => '0']];
     }
 
     $payOrder = ORDER_ID;
@@ -1312,20 +1324,21 @@ liveEvent();
 check('nor is an order with no payment noted taken by a capture of zero made for its zero total', Shop::$orders[ORDER_ID]->status_id === 1
     && Shop::paymentParams(ORDER_ID) === []);
 
-$minorUnits = new ReflectionMethod(Paymenthood::class, 'minorUnits');
-$toMinor    = new ReflectionMethod(Paymenthood::class, 'toMinor');
-$minorUnits->setAccessible(true);
-$toMinor->setAccessible(true);
-$maxMinor = (string) PHP_INT_MAX;                                       // ends in 7, on 32-bit PHP as on 64-bit
-$asAmount = static fn (string $minor): string => substr($minor, 0, -2) . '.' . substr($minor, -2);
+$moneyOf  = new ReflectionMethod(Paymenthood::class, 'moneyOf');
+$amountOf = new ReflectionMethod(Paymenthood::class, 'amountOf');
+$moneyOf->setAccessible(true);
+$amountOf->setAccessible(true);
+$money = static fn (string $value, string $currency) => $moneyOf->invoke(null, ['value' => $value, 'currency' => $currency]);
 
-check('an amount of v2 is read in minor units up to PHP_INT_MAX', $minorUnits->invoke(null, '25.00') === 2500 && $minorUnits->invoke(null, '25.5') === 2550
-    && $minorUnits->invoke(null, $asAmount($maxMinor)) === PHP_INT_MAX);
-check('and refused beyond it, which no int holds (on 32-bit PHP, beyond 21474836.47)', $minorUnits->invoke(null, $asAmount(substr($maxMinor, 0, -1) . '8')) === null
-    && $minorUnits->invoke(null, str_repeat('9', 30)) === null && $minorUnits->invoke(null, '25.001') === null && $minorUnits->invoke(null, '-1.00') === null);
-check('an order\'s total is refused where its minor units reach PHP_INT_MAX, or it is not above zero, or not finite', $toMinor->invoke(null, 25.0) === 2500
-    && $toMinor->invoke(null, PHP_INT_MAX / 100) === null && $toMinor->invoke(null, 0.0) === null && $toMinor->invoke(null, -1.0) === null
-    && $toMinor->invoke(null, INF) === null && $toMinor->invoke(null, NAN) === null);
+check('an amount of v2 is read in its currency\'s decimals', $money('25.00', 'EUR') === ['25.00', 'EUR'] && $money('25.5', 'EUR') === ['25.50', 'EUR']
+    && $money('1234', 'JPY') === ['1234', 'JPY'] && $money('1.5', 'KWD') === ['1.500', 'KWD'] && $money(str_repeat('9', 30), 'EUR') === [str_repeat('9', 30) . '.00', 'EUR']);
+check('and refused with more decimals than its currency has, or as no decimal string of a currency\'s code', $money('25.001', 'EUR') === null
+    && $money('1234.5', 'JPY') === null && $money('-1.00', 'EUR') === null && $money('25,00', 'EUR') === null && $money(str_repeat('9', 31), 'EUR') === null
+    && $money('25.00', 'eur') === null && $moneyOf->invoke(null, ['value' => 25, 'currency' => 'EUR']) === null);
+check('an order\'s total is refused where its minor units reach PHP_INT_MAX, or it is not above zero, or not finite', $amountOf->invoke(null, 25.0, 'EUR') === '25.00'
+    && $amountOf->invoke(null, PHP_INT_MAX / 100, 'EUR') === null && $amountOf->invoke(null, PHP_INT_MAX / 100, 'KWD') === null
+    && $amountOf->invoke(null, 0.0, 'EUR') === null && $amountOf->invoke(null, -1.0, 'EUR') === null
+    && $amountOf->invoke(null, INF, 'EUR') === null && $amountOf->invoke(null, NAN, 'EUR') === null);
 
 // ---------------------------------------------------------------------------------------------------------------------
 section('A settled order is never moved back; a refund in whole or a lost dispute moves a paid one, whatever status the shop gave it');
@@ -2250,6 +2263,95 @@ World::$config = [];
 ordersResultPage();
 check('a site without a secret shows no order, and logs it as an error', http_response_code() === 403 && World::$httpCalls === []
     && strpos(logText(), 'Result page refused — the site has no secret') !== false);
+
+// ---------------------------------------------------------------------------------------------------------------------
+section('An amount in its currency\'s decimals: JPY none, USD two, KWD three');
+
+$jpy = payInChild('jpy');
+check('a JPY order of 1234.00 is paid as "1234", and its payment of "1234" is the order\'s: noted, and a session of it',
+    (paymentMade($jpy)['amount'] ?? null) === ['value' => '1234', 'currency' => 'JPY'] && $jpy['location'] === CHECKOUT_URL
+    && ($jpy['params']['ph_payment_id'] ?? '') === PAYMENT_ID && strpos(implode("\n", $jpy['logs']), 'amount=1234 JPY') !== false);
+
+$usd = payInChild('usd');
+check('a USD order of 12.5 is paid as "12.50", and its payment of "12.50" is the order\'s',
+    (paymentMade($usd)['amount'] ?? null) === ['value' => '12.50', 'currency' => 'USD'] && $usd['location'] === CHECKOUT_URL
+    && ($usd['params']['ph_payment_id'] ?? '') === PAYMENT_ID);
+
+$fraction = payInChild('jpy-fraction');
+check('a JPY total with a fraction of a yen (a tax\'s, 1234.56) is paid as Phoca Cart shows it, rounded half up to "1235", and its'
+    . ' payment of "1235" is the order\'s: noted, and a session of it',
+    (paymentMade($fraction)['amount'] ?? null) === ['value' => '1235', 'currency' => 'JPY'] && $fraction['location'] === CHECKOUT_URL
+    && ($fraction['params']['ph_payment_id'] ?? '') === PAYMENT_ID);
+
+$orderCharge = new ReflectionMethod(Paymenthood::class, 'orderCharge');
+$orderCharge->setAccessible(true);
+$chargeOf = static fn (string $currency, string $total, float $rate = 1.0) => $orderCharge->invoke(null,
+    (object) ['currency_code' => $currency, 'currency_exchange_rate' => $rate], [], [(object) ['type' => 'brutto', 'amount' => $total, 'amount_currency' => '0']]);
+
+check('an order is charged in its own currency\'s decimals, rounded once, half up: JPY 1000 at a rate of 1.1 is "1100", KWD 1.234'
+    . ' keeps its third decimal, JPY 1234.56 is "1235", 100.004 and 100.01 yen alike "100", USD 12.345 "12.35"',
+    $chargeOf('JPY', '1000', 1.1) === ['1100', 'JPY'] && $chargeOf('KWD', '1.234') === ['1.234', 'KWD'] && $chargeOf('USD', '12.5') === ['12.50', 'USD']
+    && $chargeOf('JPY', '1234.56') === ['1235', 'JPY'] && $chargeOf('JPY', '100.004') === ['100', 'JPY']
+    && $chargeOf('JPY', '100.01') === ['100', 'JPY'] && $chargeOf('USD', '12.345') === ['12.35', 'USD']);
+check('and one that is no money in its currency\'s decimals is charged nothing: 0.4 yen', $chargeOf('JPY', '0.4') === null);
+
+/**
+ * The order in JPY, of 1234 yen (1234.00, as Phoca Cart keeps it), and its payment in JPY as v2 writes it: "1234"; $fields
+ * and $answers as paymenthood() takes them.
+ */
+function yenOrder(array $fields = [], array $answers = []): void
+{
+    Shop::$orders[ORDER_ID]->currency_code = 'JPY';
+    Shop::$totals[ORDER_ID]                = [(object) ['type' => 'brutto', 'amount' => '1234.00', 'amount_currency' => '0']];
+    paymenthood($fields + ['amount' => ['value' => '1234', 'currency' => 'JPY'], 'capturedAmount' => ['value' => '1234', 'currency' => 'JPY'], 'fees' => null], $answers);
+}
+
+shop();
+bound();
+yenOrder();
+liveEvent();
+check('a JPY capture read back as "1234" settles the order of 1234.00 yen: paid', http_response_code() === 200 && Shop::$orders[ORDER_ID]->status_id === 2);
+
+shop();
+yenOrder();
+liveEvent();
+check('and takes the JPY order with no payment noted, as it was made for its total', Shop::$orders[ORDER_ID]->status_id === 2
+    && (Shop::paymentParams(ORDER_ID)['ph_payment_id'] ?? '') === PAYMENT_ID);
+
+shop();
+bound();
+yenOrder(['capturedAmount' => ['value' => '1233', 'currency' => 'JPY']]);
+liveEvent();
+check('a JPY capture of a yen less does not: left as it is', Shop::$orders[ORDER_ID]->status_id === 1
+    && strpos(logText(), 'the captured amount is not the order\'s whole total in its currency') !== false);
+
+shop();
+bound();
+Shop::$orders[ORDER_ID]->status_id = 2;
+yenOrder(['readyForFulfillment' => false, 'refundedAmount' => ['value' => '1234', 'currency' => 'JPY']]);
+liveEvent();
+check('a JPY refund of its whole amount, read back in whole yen, moves the paid order: cancelled', Shop::$orders[ORDER_ID]->status_id === 5);
+
+shop();
+bound();
+Shop::$orders[ORDER_ID]->status_id = 2;
+yenOrder(['readyForFulfillment' => false, 'refundedAmount' => ['value' => '500', 'currency' => 'JPY']]);
+liveEvent();
+check('a JPY refund of a part of it keeps the paid order, its history naming both amounts in whole yen',
+    Shop::$orders[ORDER_ID]->status_id === 2 && Shop::$history === [$kept('part_refunded', "Captured: 1,234 JPY\nRefunded: 500 JPY")]);
+
+shop();
+bound();
+yenOrder();
+ordersResultPage();
+check('the result card shows the yen charged with no decimals', strpos(resultCard(), '<p class="phrc-amt">&yen;1,234</p>') !== false
+    && strpos(resultCard(), '<p class="phrc-cur">JPY</p>') !== false && strpos(resultCard(), '1,234.00') === false);
+
+shop();
+yenOrder([], ['profiles' => [200, '[{"profileId":"9b1d2c3e-4f50-4a6b-8c7d-0e1f2a3b4c5d","name":"Stripe JPY","providerType":"Stripe","currency":"JPY","paymentMethodType":"CreditCard","canSaveMethods":true}]']]);
+$form = payForm(ORDER_ID);
+check('the payment page\'s button names the yen with no decimals, and so does its log', strpos($form, ' 1,234 JPY') !== false
+    && strpos($form, '1,234.00') === false && strpos(logText(), 'amount=1234 JPY') !== false);
 
 // ---------------------------------------------------------------------------------------------------------------------
 section('The return from the checkout page logs nothing the requester sent');

@@ -41,6 +41,7 @@ use Joomla\Event\SubscriberInterface;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ApiClient;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\AssetVersion;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ConnectionStore;
+use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\CurrencyDecimals;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\OrderProof;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\ProviderIconHelper;
 use Joomla\Plugin\PhocacartPayment\Paymenthood\Helper\WebhookSignature;
@@ -60,7 +61,6 @@ use function is_file;
 use function is_string;
 use function json_decode;
 use function json_encode;
-use function number_format;
 use function preg_match;
 use function preg_replace;
 use function random_bytes;
@@ -214,54 +214,41 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
     }
 
     /**
-     * An amount as v2 writes it (a decimal string, two decimals at most) in its currency's minor units, or null: null too
-     * where the minor units would pass PHP_INT_MAX (2147483647 where PHP is 32-bit), which no int holds.
+     * An amount of the order (a float, as Phoca Cart keeps it) as v2 takes it in $currency, rounded once to its decimals
+     * (CurrencyDecimals::format(): "1234" of JPY, "12.50" of USD), or null where it is not finite, is not above zero in
+     * them (0.4 yen is none), or reaches PHP_INT_MAX in the currency's minor units, past what a float tells exactly: no
+     * payment is made or settled for it.
      */
-    private static function minorUnits($value): ?int
+    private static function amountOf(float $amount, string $currency): ?string
     {
-        if (!is_string($value) || preg_match('/^([0-9]{1,30})(?:\.([0-9]{1,2}))?$/D', $value, $match) !== 1) {
+        if (!is_finite($amount) || $amount <= 0 || $amount * 10 ** CurrencyDecimals::of($currency) >= (float) PHP_INT_MAX) {
             return null;
         }
 
-        $digits = ltrim($match[1] . str_pad($match[2] ?? '', 2, '0'), '0');
-        $max    = (string) PHP_INT_MAX;
+        $value = CurrencyDecimals::format($amount, $currency);
 
-        if (strlen($digits) > strlen($max) || (strlen($digits) === strlen($max) && strcmp($digits, $max) > 0)) {
-            return null;
-        }
-
-        return (int) $digits;
+        return CurrencyDecimals::compare($value, '0') > 0 ? $value : null;
     }
 
     /**
-     * An amount of the order (a float, as Phoca Cart keeps it) in minor units, or null where it is not above zero, not
-     * finite, or reaches PHP_INT_MAX in minor units: no payment is made or settled for it.
+     * A Money of v2 ({value, currency}) as [its value in its currency's decimals (CurrencyDecimals::read(): "1234" of JPY,
+     * "12.50" of USD), its currency], or null where it is no decimal string of its currency.
      */
-    private static function toMinor(float $amount): ?int
+    private static function moneyOf($money): ?array
     {
-        if (!is_finite($amount) || $amount <= 0) {
+        if (!is_array($money) || !is_string($money['currency'] ?? null) || preg_match('/^[A-Z]{3}$/D', $money['currency']) !== 1) {
             return null;
         }
 
-        $minor = round($amount * 100, 0, PHP_ROUND_HALF_UP);
+        $value = CurrencyDecimals::read($money['value'] ?? null, $money['currency']);
 
-        return $minor >= 1 && $minor < (float) PHP_INT_MAX ? (int) $minor : null;
-    }
-
-    /** A Money of v2 ({value, currency}) as [its minor units, its currency], or null where it is not a whole one. */
-    private static function moneyOf($money): ?array
-    {
-        $minor = is_array($money) ? self::minorUnits($money['value'] ?? null) : null;
-
-        return $minor !== null && is_string($money['currency'] ?? null) && preg_match('/^[A-Z]{3}$/D', $money['currency']) === 1
-            ? [$minor, $money['currency']]
-            : null;
+        return $value !== null ? [$value, $money['currency']] : null;
     }
 
     /**
      * The order's total in its own currency, as its payment page shows it and its payment is made for: the cart's gross
      * total, its brutto row, where it has one, even of zero (which is never made up from the other rows); else its products
-     * and its other totals.
+     * and its other totals. Each is rounded to the currency's decimals, half up, as Phoca Cart shows it (none for JPY).
      */
     private static function orderTotal(object $orderCommon, $products, $totals): float
     {
@@ -269,19 +256,20 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
             ? (float) $orderCommon->currency_exchange_rate
             : 1.0;
 
+        $decimals      = CurrencyDecimals::of(self::orderCurrency($orderCommon));
         $cartBrutto    = null;
         $paymentBrutto = 0.0;
 
         foreach (is_array($products) ? $products : [] as $product) {
-            $paymentBrutto += round((float) ($product->netto ?? 0) * $rate, 2, PHP_ROUND_HALF_UP) * (int) ($product->quantity ?? 0);
+            $paymentBrutto += round((float) ($product->netto ?? 0) * $rate, $decimals, PHP_ROUND_HALF_UP) * (int) ($product->quantity ?? 0);
         }
 
         foreach (is_array($totals) ? $totals : [] as $total) {
             $amount         = (float) ($total->amount ?? 0);
             $amountCurrency = (float) ($total->amount_currency ?? 0);
             $value          = $amountCurrency != 0
-                ? round($amountCurrency, 2, PHP_ROUND_HALF_UP)
-                : round($amount * $rate, 2, PHP_ROUND_HALF_UP);
+                ? round($amountCurrency, $decimals, PHP_ROUND_HALF_UP)
+                : round($amount * $rate, $decimals, PHP_ROUND_HALF_UP);
 
             if (($total->type ?? null) === 'brutto') {
                 $cartBrutto = $value;
@@ -290,7 +278,7 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
             }
         }
 
-        return $cartBrutto ?? round($paymentBrutto, 2, PHP_ROUND_HALF_UP);
+        return $cartBrutto ?? round($paymentBrutto, $decimals, PHP_ROUND_HALF_UP);
     }
 
     /**
@@ -324,15 +312,16 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
     }
 
     /**
-     * What the order is charged: [its total in minor units, its currency], or null where the total is missing, zero or
-     * cannot be used, or the order has no currency: such an order is neither paid for nor settled.
+     * What the order is charged: [its total as v2 takes it, in its currency's decimals (amountOf()), its currency], or null
+     * where the total is missing, zero or cannot be used, or the order has no currency: such an order is neither paid for
+     * nor settled.
      */
     private static function orderCharge(object $orderCommon, $products, $totals): ?array
     {
-        $minor    = self::toMinor(self::orderTotal($orderCommon, $products, $totals));
         $currency = self::orderCurrency($orderCommon);
+        $amount   = $currency !== '' ? self::amountOf(self::orderTotal($orderCommon, $products, $totals), $currency) : null;
 
-        return $minor !== null && $currency !== '' ? [$minor, $currency] : null;
+        return $amount !== null ? [$amount, $currency] : null;
     }
 
     /** orderCharge() of an order row, its products and totals read from Phoca Cart (in the caller's transaction). */
@@ -452,7 +441,7 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
      * total or currency is no longer the one the payment was made for ($charge). Only 'noted' writes. Throws where the
      * database fails.
      *
-     * @param array{0: int, 1: string} $charge The order's total in minor units and its currency, as the payment was made for
+     * @param array{0: string, 1: string} $charge The order's total and its currency, as the payment was made for (orderCharge())
      */
     private function recordPayment(int $orderId, string $appId, string $paymentId, array $charge): string
     {
@@ -675,15 +664,16 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
             // it is whole or a part.
             $refunded = self::moneyOf($payment['refundedAmount'] ?? null);
             $captured = self::moneyOf($payment['capturedAmount'] ?? null);
-            $refund   = $refunded !== null && $captured !== null && $refunded[0] > 0 && $refunded[1] === $captured[1] ? $refunded[0] : 0;
+            $refund   = $refunded !== null && $captured !== null && CurrencyDecimals::compare($refunded[0], '0') > 0
+                && $refunded[1] === $captured[1] ? $refunded[0] : null;
             $dispute  = $payment['dispute']['status'] ?? null;
 
             return match (true) {
-                $refund > 0 && $refund >= $captured[0] => 'refunded',
-                $dispute === 'lost'                    => 'dispute_lost',
-                $dispute === 'open'                    => 'dispute_open',
-                $refund > 0                            => 'part_refunded',
-                default                                => 'held',
+                $refund !== null && CurrencyDecimals::compare($refund, $captured[0]) >= 0 => 'refunded',
+                $dispute === 'lost'                                                      => 'dispute_lost',
+                $dispute === 'open'                                                      => 'dispute_open',
+                $refund !== null                                                         => 'part_refunded',
+                default                                                                  => 'held',
             };
         }
 
@@ -730,11 +720,11 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
         $refunded = self::moneyOf($payment['refundedAmount'] ?? null);
 
         if ($captured !== null) {
-            $lines[] = 'Captured: ' . self::formatMinor($captured[0]) . ' ' . $captured[1];
+            $lines[] = 'Captured: ' . CurrencyDecimals::display($captured[0]) . ' ' . $captured[1];
         }
 
-        if ($refunded !== null && $refunded[0] > 0) {
-            $lines[] = 'Refunded: ' . self::formatMinor($refunded[0]) . ' ' . $refunded[1];
+        if ($refunded !== null && CurrencyDecimals::compare($refunded[0], '0') > 0) {
+            $lines[] = 'Refunded: ' . CurrencyDecimals::display($refunded[0]) . ' ' . $refunded[1];
         }
 
         if (is_string($payment['dispute']['status'] ?? null)) {
@@ -1016,7 +1006,7 @@ class Paymenthood extends CMSPlugin implements SubscriberInterface
             return 'the order\'s total or currency is missing, zero or cannot be used, so nothing settles it';
         }
 
-        return $captured === null || $captured[1] !== $charge[1] || $captured[0] < $charge[0]
+        return $captured === null || $captured[1] !== $charge[1] || CurrencyDecimals::compare($captured[0], $charge[0]) < 0
             ? 'the captured amount is not the order\'s whole total in its currency: left as it is'
             : '';
     }
@@ -1261,7 +1251,7 @@ JS;
         $charge      = self::orderCharge($orderData['common'], $orderData['products'] ?? [], $orderData['total'] ?? []);
         $siteUrl     = $this->siteUrl();
 
-        $this->log(sprintf('[Order #%d] Payment page rendered. amount=%.2f %s (the payment is made at the button click)', $orderId, $finalAmount, $currency));
+        $this->log(sprintf('[Order #%d] Payment page rendered. amount=%s %s (the payment is made at the button click)', $orderId, CurrencyDecimals::format($finalAmount, $currency), $currency));
 
         // The gateways that take the order's currency, as v2 lists them, each with its icon from the console's list (display
         // only). None, or none known (v2 could not tell, the app is inactive, the order's total cannot be paid): the page's
@@ -1447,7 +1437,7 @@ JS;
         $message = $event->getArgument('message');
         $message['payment_nodownload'] = $this->buildConfirmationCard(
             $orderId,
-            $charged !== null ? self::formatMinor($charged[0]) : '',
+            $charged !== null ? CurrencyDecimals::display($charged[0]) : '',
             $charged[1] ?? self::orderCurrency($orderCommon),
             $date,
             $cardState,
@@ -1458,12 +1448,6 @@ JS;
 
         // Rehydrate the info session for the redirect to com_phocacart info view.
         $this->restoreInfoSessionForOrder($orderId, $message);
-    }
-
-    /** Minor units as the card writes an amount: thousands grouped, two decimals. */
-    private static function formatMinor(int $minor): string
-    {
-        return number_format(intdiv($minor, 100), 0, '.', ',') . '.' . sprintf('%02d', $minor % 100);
     }
 
     /**
@@ -2998,11 +2982,11 @@ HTML;
      * The payment is noted with the order's row locked, and the order checked again there (recordPayment()): one paid,
      * cancelled or edited meanwhile gets no session.
      *
-     * @param array{0: int, 1: string} $charge The order's total in minor units and its currency (orderCharge())
+     * @param array{0: string, 1: string} $charge The order's total, in its currency's decimals, and its currency (orderCharge())
      */
     private function startPayment(string $appId, string $token, array $orderData, array $charge, string $returnUrl, string $proof): string
     {
-        [$minor, $currency] = $charge;
+        [$amount, $currency] = $charge;
 
         $orderId = (int) ($orderData['common']->id ?? 0);
         $userId  = (int) ($orderData['common']->user_id ?? 0);
@@ -3020,7 +3004,7 @@ HTML;
 
         $payload = [
             'referenceId' => (string) $orderId,
-            'amount'      => ['value' => intdiv($minor, 100) . '.' . sprintf('%02d', $minor % 100), 'currency' => $currency],
+            'amount'      => ['value' => $amount, 'currency' => $currency],
             'captureMode' => 'automatic',
             'customer'    => $customer,
             'order'       => ['id' => (string) $orderId, 'description' => 'Order #' . $orderId],
@@ -3349,7 +3333,9 @@ HTML;
             . '</style>';
 
         $safeRedirect = htmlspecialchars($redirectText, ENT_QUOTES, 'UTF-8');
-        $amountLabel  = $amount > 0 ? ' — ' . htmlspecialchars(number_format($amount, 2) . ' ' . $currency, ENT_QUOTES, 'UTF-8') : '';
+        $amountLabel  = $amount > 0 && is_finite($amount)
+            ? ' — ' . htmlspecialchars(CurrencyDecimals::display(CurrencyDecimals::format($amount, $currency)) . ' ' . $currency, ENT_QUOTES, 'UTF-8')
+            : '';
         $safeContinue = htmlspecialchars($continueText, ENT_QUOTES, 'UTF-8') . $amountLabel;
 
         $arrowSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>';
@@ -3585,7 +3571,7 @@ HTML;
         }
 
         // The payment's events go to the shop's events address, set at the connect: a payment carries none of its own.
-        $this->log(sprintf('[Pay] Making the payment. Order #%d amount=%d (minor units) %s', $orderId, $charge[0], $charge[1]));
+        $this->log(sprintf('[Pay] Making the payment. Order #%d amount=%s %s', $orderId, $charge[0], $charge[1]));
 
         $outcome = $this->startPayment($creds['app_id'], $creds['token'], $orderData, $charge, $this->buildResultUrl($siteUrl, $orderId, $proof), $proof);
 
